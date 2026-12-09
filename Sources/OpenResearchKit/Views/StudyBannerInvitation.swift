@@ -93,7 +93,7 @@ public struct DefaultStudyView: View {
     
     public var body: some View {
         
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 16) {
             
             if let dismissStudy {
                 HStack {
@@ -108,7 +108,6 @@ public struct DefaultStudyView: View {
                         .resizable()
                         .scaledToFit()
                         .mask(RoundedRectangle(cornerRadius: 12))
-                        .padding(.vertical)
                     
                     if surveyType == .completion {
                         Color.black.opacity(0.2)
@@ -119,51 +118,55 @@ public struct DefaultStudyView: View {
                 }
             }
             
-            if surveyType == .introductory {
+            VStack(alignment: .leading, spacing: 2) {
                 
-                ScientificStudyLabel()
+                if surveyType == .introductory {
                 
-                Text(studyMetadata.title)
-                    .foregroundColor(.primary)
-                    .font(.headline)
-                    .bold()
+                    ScientificStudyLabel()
                 
-                Text(studyMetadata.description)
-                    .foregroundColor(.secondary)
-                    .padding(.top, 8)
+                    Text(studyMetadata.title)
+                        .foregroundColor(.primary)
+                        .font(.headline)
+                        .bold()
                 
-            } else if surveyType == .mid {
-                
-                ScientificStudyLabel()
-                
-                Text(studyMetadata.title)
-                    .foregroundColor(.primary)
-                    .font(.headline)
-                    .bold()
-                
-                Text("Please fill out the mid-study survey now to help our scientific progress.", bundle: .module)
-                    .foregroundColor(.secondary)
-                    .padding(.top, 8)
-                
-            } else if surveyType == .completion {
-                
-                Text("Study Completion Survey")
-                    .foregroundColor(.primary)
-                    .font(.headline)
-                    .bold()
-                
-                if let duration = studyDuration {
-                    
-                    let studyDurationWeekCount = Int(duration / 604800.0)
-                    
-                    Text("Thanks a lot for participating in the study, the \(studyDurationWeekCount) weeks of participation are now completed. Please fill out one last 3 minute survey!", bundle: .module)
+                    Text(studyMetadata.description)
                         .foregroundColor(.secondary)
-                    
-                } else {
-                    
-                    Text("Thanks a lot for participating in the study. Please fill out one last 3 minute survey!", bundle: .module)
+                        .padding(.top, 8)
+                
+                } else if surveyType == .mid {
+                
+                    ScientificStudyLabel()
+                
+                    Text(studyMetadata.title)
+                        .foregroundColor(.primary)
+                        .font(.headline)
+                        .bold()
+                
+                    Text("Please fill out the mid-study survey now to help our scientific progress.", bundle: .module)
                         .foregroundColor(.secondary)
+                        .padding(.top, 8)
+                
+                } else if surveyType == .completion {
+                
+                    Text("Study Completion Survey")
+                        .foregroundColor(.primary)
+                        .font(.headline)
+                        .bold()
+                
+                    if let duration = studyDuration {
                     
+                        let studyDurationWeekCount = Int(duration / 604800.0)
+                    
+                        Text("Thanks a lot for participating in the study, the \(studyDurationWeekCount) weeks of participation are now completed. Please fill out one last 3 minute survey!", bundle: .module)
+                            .foregroundColor(.secondary)
+                    
+                    } else {
+                    
+                        Text("Thanks a lot for participating in the study. Please fill out one last 3 minute survey!", bundle: .module)
+                            .foregroundColor(.secondary)
+                    
+                    }
+                
                 }
                 
             }
@@ -179,7 +182,6 @@ public struct DefaultStudyView: View {
                     textColor: Color.white
                 )
             )
-            .padding(.vertical)
             
         }
         

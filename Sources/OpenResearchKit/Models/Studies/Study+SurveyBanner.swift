@@ -6,15 +6,29 @@
 //
 
 import Foundation
+import SwiftUI
 
-enum StudySurveyBanner {
+/// A survey banner that is due for a study.
+public enum StudySurveyBanner: Hashable {
+    /// A mid-study survey is due.
     case mid(MidStudySurvey)
+    /// The study has ended and the completion survey is due.
     case completion
 }
 
 extension Study {
 
-    func surveyBanner(at date: Date) -> StudySurveyBanner? {
+    /// The survey banner due at `date`, or `nil` if none is due.
+    ///
+    /// When both are due, the completion survey takes priority over a
+    /// mid-study survey. Use this to decide whether to show a banner (for
+    /// example, before adding a `UIHostingController`) without building a view,
+    /// then pass the result to ``surveyBannerView(for:)``.
+    ///
+    /// - Parameter date: The date to evaluate. Defaults to the study's current date.
+    public func surveyBanner(at date: Date? = nil) -> StudySurveyBanner? {
+        let date = date ?? dateGenerator.generate()
+
         if let terminationSurveyStudy = self as? (any HasTerminationSurvey) {
             if terminationSurveyStudy.shouldDisplayTerminationSurvey(at: date) {
                 return .completion
@@ -29,10 +43,20 @@ extension Study {
         return nil
     }
 
+    /// The view for `banner`, or `nil` if this study doesn't support that kind of survey.
+    public func surveyBannerView(for banner: StudySurveyBanner) -> AnyView? {
+        switch banner {
+        case .mid(let survey):
+            return (self as? any HasMidSurvey)?.midSurveyBannerView(for: survey)
+        case .completion:
+            return (self as? any HasTerminationSurvey)?.terminationBannerView
+        }
+    }
+
     /// Presents the survey that is due now, using the shared banner priority.
     @discardableResult
     public func showDueSurveyIfNeeded(at date: Date? = nil) -> Bool {
-        switch surveyBanner(at: date ?? dateGenerator.generate()) {
+        switch surveyBanner(at: date) {
         case .mid(let survey):
             StudyPresenter.show(
                 study: self,
