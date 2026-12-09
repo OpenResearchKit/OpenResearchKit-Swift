@@ -9,7 +9,7 @@ import Foundation
 
 /// The rule that places a mid-study survey window on a timeline. Its optional
 /// expiry duration is always measured from survey availability.
-public enum MidStudySurveySchedule: Equatable, Sendable {
+public enum MidStudySurveySchedule: Hashable, Sendable {
 
     /// A window that becomes available after an offset from participant consent.
     case relativeToConsent(
