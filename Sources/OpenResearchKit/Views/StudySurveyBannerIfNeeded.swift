@@ -30,7 +30,10 @@ public struct StudySurveyBannerIfNeeded<Content: View>: View {
 
     public var body: some View {
         ZStack {
-            banner(for: study.surveyBanner(at: evaluationDate))
+            if let banner = study.surveyBanner(at: evaluationDate),
+               let bannerView = study.surveyBannerView(for: banner) {
+                content(bannerView)
+            }
         }
         .onAppear(perform: refresh)
         .onChange(of: study.studyIdentifier) { _ in
@@ -42,22 +45,6 @@ public struct StudySurveyBannerIfNeeded<Content: View>: View {
             }
 
             refresh()
-        }
-    }
-
-    @ViewBuilder
-    private func banner(for surveyBanner: StudySurveyBanner?) -> some View {
-        switch surveyBanner {
-        case .mid(let survey):
-            if let midSurveyStudy = study as? (any HasMidSurvey) {
-                content(midSurveyStudy.midSurveyBannerView(for: survey))
-            }
-        case .completion:
-            if let terminationSurveyStudy = study as? (any HasTerminationSurvey) {
-                content(terminationSurveyStudy.terminationBannerView)
-            }
-        case nil:
-            EmptyView()
         }
     }
 
