@@ -9,7 +9,7 @@ import Foundation
 import SwiftUI
 
 /// A survey banner that is due for a study.
-public enum StudySurveyBanner {
+public enum StudySurveyBanner: Hashable {
     /// A mid-study survey is due.
     case mid(MidStudySurvey)
     /// The study has ended and the completion survey is due.
