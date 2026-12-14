@@ -22,4 +22,16 @@ public enum UploadError: Error {
     case invalidResponse
     case httpStatus(Int)
     case serverRejected(String?)
+
+    /// Whether the server permanently rejected the upload, so retrying immediately will not help.
+    internal var isPermanentServerRejection: Bool {
+        switch self {
+        case .httpStatus(let status):
+            return (400..<500).contains(status) && status != 408 && status != 429
+        case .serverRejected:
+            return true
+        case .fileReadFailed, .networkingError, .missingClient, .alreadyUploading, .invalidResponse:
+            return false
+        }
+    }
 }

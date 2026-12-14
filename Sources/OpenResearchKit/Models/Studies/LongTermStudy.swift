@@ -174,6 +174,7 @@ open class LongTermStudy: Study, LongTerm, HasTerminationSurvey {
     }
 
     /// Completes the study after the participant acknowledged the end of their participation.
+    /// This does not upload anything; use `finishParticipation()` to send the final study data first.
     ///
     /// Does nothing unless `isAwaitingCompletionAcknowledgement` is `true`.
     /// Repeated calls after completion keep the original completion date.
@@ -224,7 +225,7 @@ open class LongTermStudy: Study, LongTerm, HasTerminationSurvey {
     
     open override func shouldUpload() -> Bool {
         
-        guard let lastSuccessfulUploadDate = self.lastSuccessfulUploadDate else {
+        guard let lastSnapshotDate = self.lastSnapshotDate ?? self.lastSuccessfulUploadDate else {
             if hasUserGivenConsent {
                 return true
             }
@@ -233,18 +234,18 @@ open class LongTermStudy: Study, LongTerm, HasTerminationSurvey {
         
         if !isActiveStudyPeriod {
             if let actualStudyEndDate = self.actualStudyEndDate {
-                // Study period is over (or participant terminated early), uploading remaining file one last time
-                if lastSuccessfulUploadDate < actualStudyEndDate {
+                // Study period is over (or participant terminated early), staging one last snapshot
+                if lastSnapshotDate < actualStudyEndDate {
                     return true
                 }
             }
             
-            // The study period is over and the file was uploaded one last time
+            // The study period is over and the last snapshot was staged
             return false
         }
         
-        // Check if the last successful upload exceeds the configured uploading configuration
-        if abs(lastSuccessfulUploadDate.timeIntervalSinceNow) > uploadConfiguration.uploadFrequency {
+        // Check if the last snapshot exceeds the configured uploading configuration
+        if abs(lastSnapshotDate.timeIntervalSinceNow) > uploadConfiguration.uploadFrequency {
             return true
         }
         
