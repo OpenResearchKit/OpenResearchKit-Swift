@@ -12,7 +12,7 @@ import Foundation
 
 
 /// A survey that becomes available during a study according to one schedule.
-public struct MidStudySurvey: Identifiable, Sendable {
+public struct MidStudySurvey: Hashable, Identifiable, Sendable {
 
     public init(showAfter: TimeInterval, url: URL) {
         self.init(
