@@ -118,6 +118,12 @@ open class LongTermStudy: Study, LongTerm, HasTerminationSurvey {
         }
         
         let studyConsentedAndNotDismissed = hasUserGivenConsent && !isDismissedByUser
+
+        // Opted-in studies stay active until the participant acknowledges completion.
+        if requiresCompletionAcknowledgement {
+            return studyConsentedAndNotDismissed && !isCompleted
+        }
+
         let conclusionSurveyNotFinishedOrActiveStudyPeriod = !finishedConclusionSurveyOrNotNeeded || isActiveStudyPeriod
         let isActive = studyConsentedAndNotDismissed && conclusionSurveyNotFinishedOrActiveStudyPeriod
         
@@ -125,6 +131,81 @@ open class LongTermStudy: Study, LongTerm, HasTerminationSurvey {
         
     }
     
+    // MARK: - Completion Acknowledgement -
+
+    /// Keeps the study active after its study period ends until the app calls `acknowledgeCompletion()`.
+    ///
+    /// When `true`, a successful conclusion survey records only the survey completion.
+    /// The study is completed when the participant acknowledges completion, for example on a thank-you screen.
+    /// Defaults to `false`, which completes the study automatically after a successful conclusion survey.
+    open var requiresCompletionAcknowledgement: Bool {
+        return false
+    }
+
+    /// The study period ended and the configured conclusion survey is still pending.
+    ///
+    /// Always `false` for studies that do not require a completion acknowledgement.
+    public var isAwaitingConclusionSurvey: Bool {
+        return pendingConclusionStep == .survey
+    }
+
+    /// The study period ended, any configured conclusion survey was completed successfully,
+    /// and the participant has not acknowledged completion yet.
+    ///
+    /// Always `false` for studies that do not require a completion acknowledgement.
+    public var isAwaitingCompletionAcknowledgement: Bool {
+        return pendingConclusionStep == .acknowledgement
+    }
+
+    /// The step the participant still has to take after the study period, or `nil` while there is none.
+    ///
+    /// Always `nil` for studies that do not require a completion acknowledgement.
+    public var pendingConclusionStep: StudyConclusionStep? {
+        return pendingConclusionStep(at: dateGenerator.generate())
+    }
+
+    /// The conclusion step that is pending at the given date.
+    func pendingConclusionStep(at date: Date) -> StudyConclusionStep? {
+        guard hasPendingCompletion(at: date) else {
+            return nil
+        }
+
+        return finishedConclusionSurveyOrNotNeeded ? .acknowledgement : .survey
+    }
+
+    /// Completes the study after the participant acknowledged the end of their participation.
+    ///
+    /// Does nothing unless `isAwaitingCompletionAcknowledgement` is `true`.
+    /// Repeated calls after completion keep the original completion date.
+    /// - Returns: `true` if the study is completed after the call.
+    @discardableResult
+    public func acknowledgeCompletion() -> Bool {
+        if isCompleted {
+            return true
+        }
+
+        guard isAwaitingCompletionAcknowledgement else {
+            return false
+        }
+
+        setCompleted()
+        
+        return true
+    }
+
+    private func hasPendingCompletion(at date: Date) -> Bool {
+        guard requiresCompletionAcknowledgement,
+              hasUserGivenConsent,
+              !isDismissedByUser,
+              !wasTerminatedBeforeCompletion,
+              !isCompleted,
+              let intendedStudyEndDate else {
+            return false
+        }
+
+        return intendedStudyEndDate <= date
+    }
+
     // MARK: - Data Handling -
     
     /// Appends data to the main study file if the user consented into taking part in the study and when the

@@ -21,16 +21,21 @@ extension Study {
     /// The survey banner due at `date`, or `nil` if none is due.
     ///
     /// When both are due, the completion survey takes priority over a
-    /// mid-study survey. Use this to decide whether to show a banner (for
-    /// example, before adding a `UIHostingController`) without building a view,
-    /// then pass the result to ``surveyBannerView(for:)``.
+    /// mid-study survey. No survey is due after the conclusion survey was
+    /// completed, even while a study waits for its completion acknowledgement.
+    /// Use this to decide whether to show a banner (for example, before adding
+    /// a `UIHostingController`) without building a view, then pass the result
+    /// to ``surveyBannerView(for:)``.
     ///
     /// - Parameter date: The date to evaluate. Defaults to the study's current date.
     public func surveyBanner(at date: Date? = nil) -> StudySurveyBanner? {
         let date = date ?? dateGenerator.generate()
-
         if let terminationSurveyStudy = self as? (any HasTerminationSurvey) {
-            if terminationSurveyStudy.shouldDisplayTerminationSurvey(at: date) {
+            if terminationSurveyStudy.hasCompletedTerminationSurvey {
+                return nil
+            }
+
+            if hasConclusionSurvey, terminationSurveyStudy.shouldDisplayTerminationSurvey(at: date) {
                 return .completion
             }
         }
@@ -51,6 +56,43 @@ extension Study {
         case .completion:
             return (self as? any HasTerminationSurvey)?.terminationBannerView
         }
+    }
+
+    /// The next date after the given date at which the due survey can change without a change to the study,
+    /// because a survey becomes available or expires. Returns `nil` when no such date is scheduled.
+    func nextSurveyBannerChangeDate(after date: Date) -> Date? {
+        var dates: [Date] = []
+
+        if let terminationSurveyStudy = self as? (any HasTerminationSurvey) {
+            guard !terminationSurveyStudy.hasCompletedTerminationSurvey else {
+                return nil
+            }
+
+            if hasConclusionSurvey, let actualStudyEndDate = terminationSurveyStudy.actualStudyEndDate {
+                dates.append(actualStudyEndDate)
+            }
+        }
+
+        if let midSurveyStudy = self as? (any HasMidSurvey) {
+            for survey in midSurveyStudy.pendingMidStudySurveys(at: date) {
+                if let availabilityDate = midSurveyStudy.midStudySurveyAvailabilityDate(for: survey) {
+                    dates.append(availabilityDate)
+                }
+
+                if let expirationDate = midSurveyStudy.midStudySurveyExpirationDate(for: survey) {
+                    dates.append(expirationDate)
+                }
+            }
+        }
+
+        return dates
+            .filter { $0 > date }
+            .min()
+    }
+
+    /// A conclusion survey is due only if one is configured and the study is not completed yet.
+    private var hasConclusionSurvey: Bool {
+        !isCompleted && (self as? LongTermStudy)?.concludingSurveyURL != nil
     }
 
     /// Presents the survey that is due now, using the shared banner priority.
