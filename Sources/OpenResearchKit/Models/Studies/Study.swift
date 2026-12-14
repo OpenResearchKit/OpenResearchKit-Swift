@@ -573,6 +573,7 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
     
     // MARK: - Upload
     
+    /// Whether a new snapshot of the study data is due.
     open func shouldUpload() -> Bool {
         
         // If the participant has not consented into the study, we don't allow uploads.
@@ -580,14 +581,14 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
             return false
         }
         
-        // If the data was never uploaded before, the data should be uploaded.
-        guard let lastSuccessfulUploadDate else {
+        // If no snapshot was ever created, the data should be uploaded.
+        guard let lastSnapshotDate = lastSnapshotDate ?? lastSuccessfulUploadDate else {
             return true
         }
         
         // If the study is still treated active and the uploadConfiguration instructs us to upload, we upload.
         if isActive {
-            return uploadConfiguration.isUploadDue(lastUpload: lastSuccessfulUploadDate)
+            return uploadConfiguration.isUploadDue(lastUpload: lastSnapshotDate)
         }
 
         return false
@@ -601,21 +602,28 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
                 try self.copyMainJSONToUpload()
             } catch {
                 Logger.research.error("Failed to stage main JSON for upload of study \(self.studyIdentifier): \(String(describing: error), privacy: .public)")
-            }
+        }
 
-            Task {
-                do {
+        Task {
+            do {
                     try await self.studyFileManager.uploadStudyFolder(study: self)
-                } catch {
-                    Logger.research.error("Failed to upload files for study \(self.studyIdentifier): \(String(describing: error), privacy: .public)")
-                }
+            } catch {
+                Logger.research.error("Failed to upload files for study \(self.studyIdentifier): \(String(describing: error), privacy: .public)")
             }
+        }
         }
 
     }
 
+    /// When a file of this study was last uploaded successfully.
     public var lastSuccessfulUploadDate: Date? {
         return store.get(Study.Keys.LastSuccessfulUploadDate, type: Date.self)
+    }
+
+    /// When the newest snapshot of the main study file was staged for upload.
+    /// This date, not the last successful upload, decides when the next snapshot is due.
+    public var lastSnapshotDate: Date? {
+        return store.get(Study.Keys.LastSnapshotDate, type: Date.self)
     }
 
     internal func updateUploadDate(newDate: Date? = nil) {
@@ -633,10 +641,17 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
 
     public func copyMainJSONToUpload(date: Date? = nil) throws {
 
+        let date = date ?? dateGenerator.generate()
         let destinationDirectory = try studyFileManager
             .uploadBatchDirectory(study: self, date: date)
 
         try copyMainJSON(to: destinationDirectory)
+
+        store.updateValue(Study.Keys.LastSnapshotDate, type: Date.self) { current in
+            if current.map({ date > $0 }) ?? true {
+                current = date
+            }
+        }
         
     }
 
@@ -766,6 +781,7 @@ extension Study {
         static let HasCompletedTerminationSurvey = "hasCompletedTerminationSurvey"
         static let AssignedGroup = "assignedGroup"
         static let LastSuccessfulUploadDate = "lastSuccessfulUploadDate"
+        static let LastSnapshotDate = "lastSnapshotDate"
         static let LocalUserIdentifier = "localUserIdentifier"
         static let PublicUserIdentifier = "publicUserIdentifier"
         static let CompletionDate = "completionDate"
