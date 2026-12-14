@@ -173,6 +173,38 @@ open class LongTermStudy: Study, LongTerm, HasTerminationSurvey {
         return finishedConclusionSurveyOrNotNeeded ? .acknowledgement : .survey
     }
 
+    /// Uploads the pending study data and then completes the study like `acknowledgeCompletion()`.
+    ///
+    /// Stages a final snapshot when none was created after the end of the study period. Throws when the data
+    /// could not be sent, for example without a connection or on transient HTTP errors (such as 408, 429, or 5xx);
+    /// the study then stays pending and the call can be repeated. A file the server permanently rejects (other
+    /// HTTP 4xx statuses) stays queued and does not prevent completion.
+    /// - Returns: `true` if the study is completed after the call.
+    @MainActor
+    @discardableResult
+    public func finishParticipation() async throws -> Bool {
+        if isCompleted {
+            return true
+        }
+
+        guard isAwaitingCompletionAcknowledgement, let actualStudyEndDate else {
+            return false
+        }
+
+        // Only the snapshot date counts here: the last successful upload may belong to an older snapshot.
+        if (lastSnapshotDate ?? .distantPast) < actualStudyEndDate {
+            try copyMainJSONToUpload()
+        }
+
+        do {
+            try await studyFileManager.uploadStudyFolder(study: self)
+        } catch let error as UploadError where error.isPermanentServerRejection {
+            // Permanently rejected files stay queued and do not prevent completion.
+        }
+
+        return acknowledgeCompletion()
+    }
+
     /// Completes the study after the participant acknowledged the end of their participation.
     /// This does not upload anything; use `finishParticipation()` to send the final study data first.
     ///

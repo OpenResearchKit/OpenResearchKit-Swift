@@ -648,9 +648,10 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
         try copyMainJSON(to: destinationDirectory)
 
         store.updateValue(Study.Keys.LastSnapshotDate, type: Date.self) { current in
-            if current.map({ date > $0 }) ?? true {
-                current = date
+            if let current, date <= current {
+                return
             }
+            current = date
         }
         
     }
