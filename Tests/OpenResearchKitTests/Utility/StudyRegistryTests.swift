@@ -238,6 +238,69 @@ final class StudyRegistryTests: XCTestCase {
         XCTAssertTrue(registry.recommendedStudy === study)
     }
 
+    // MARK: - Confirmed availability
+
+    /// A study that requires a confirmed answer is not offered on a guess: a failed first request hides it.
+    func testStudyThatRequiresConfirmedAvailabilityIsNotRecommendedWhenTheFirstRequestFails() async {
+        let study = makeConfirmedAvailabilityStudy()
+        let service = StubStudyConfigurationService(failingStudyIdentifiers: [study.studyIdentifier])
+        let registry = await makeRegistry(studies: [study], studyConfigurationService: service)
+
+        XCTAssertTrue(registry.recommendedStudies.isEmpty)
+        XCTAssertNil(registry.recommendedStudy)
+    }
+
+    /// Such a study has a configuration on the server. A missing one is a mistake, not permission.
+    func testStudyThatRequiresConfirmedAvailabilityIsNotRecommendedWithoutARemoteConfiguration() async {
+        let study = makeConfirmedAvailabilityStudy()
+        let service = StubStudyConfigurationService(defaultIsAvailable: nil)
+        let registry = await makeRegistry(studies: [study], studyConfigurationService: service)
+
+        XCTAssertTrue(registry.recommendedStudies.isEmpty)
+    }
+
+    func testStudyThatRequiresConfirmedAvailabilityIsRecommendedOnceTheBackendConfirmsIt() async {
+        let study = makeConfirmedAvailabilityStudy()
+        let service = StubStudyConfigurationService(failingStudyIdentifiers: [study.studyIdentifier])
+        let registry = await makeRegistry(studies: [study], studyConfigurationService: service)
+
+        service.failingStudyIdentifiers = []
+        service.isAvailableByIdentifier[study.studyIdentifier] = true
+        await registry.refreshRecommendations()
+
+        XCTAssertTrue(registry.recommendedStudy === study)
+    }
+
+    /// An answer the backend gave in this process still wins over a failed refresh, as for every study.
+    func testStudyThatRequiresConfirmedAvailabilityKeepsAConfirmedAnswerWhenARefreshFails() async {
+        let study = makeConfirmedAvailabilityStudy()
+        let service = StubStudyConfigurationService(isAvailableByIdentifier: [study.studyIdentifier: true])
+        let registry = await makeRegistry(studies: [study], studyConfigurationService: service)
+
+        service.failingStudyIdentifiers = [study.studyIdentifier]
+        await registry.refreshRecommendations()
+
+        XCTAssertTrue(registry.recommendedStudy === study)
+    }
+
+    /// Before the first answer, for example during a slow request at launch, the study is not offered on its local rules.
+    func testStudyThatRequiresConfirmedAvailabilityIsNotRecommendedBeforeTheFirstAnswer() {
+        let study = makeConfirmedAvailabilityStudy()
+        let registry = StudyRegistry(
+            studies: [study],
+            randomNumberGenerator: CountingRandomNumberGenerator(values: [0]),
+            studyConfigurationService: StubStudyConfigurationService(isAvailableByIdentifier: [study.studyIdentifier: true])
+        )
+
+        study.objectWillChange.send()
+
+        XCTAssertTrue(registry.recommendedStudies.isEmpty)
+    }
+
+    func testStudiesDoNotRequireConfirmedAvailabilityUnlessTheyAskForIt() {
+        XCTAssertFalse(makeDataDonationStudy().requiresConfirmedAvailability)
+    }
+
     func testRegisteringStudyKeepsExistingRecommendationsWithoutAddingNewCandidates() async {
         let recommendedStudy = makeDataDonationStudy()
         let unavailableStudy = makeDataDonationStudy()
@@ -380,6 +443,16 @@ final class StudyRegistryTests: XCTestCase {
         ))
     }
 
+    private func makeConfirmedAvailabilityStudy() -> ConfirmedAvailabilityDataDonationStudy {
+        registerStudy(ConfirmedAvailabilityDataDonationStudy(
+            studyIdentifier: "study-registry-confirmed-\(UUID().uuidString)",
+            studyInformation: makeStudyInformation(title: "Confirmed Study"),
+            uploadConfiguration: makeUploadConfiguration(),
+            introductorySurveyURL: URL(string: "https://example.com/intro")!,
+            participationIsPossible: true
+        ))
+    }
+
     private func makeRemovedFromRecommendationsStudy() -> RemovedFromRecommendationsDataDonationStudy {
         let study = RemovedFromRecommendationsDataDonationStudy(
             studyIdentifier: "study-registry-removed-\(UUID().uuidString)",
@@ -486,6 +559,14 @@ private class QuietDataDonationStudy: DataDonationStudy {
 private final class RemovedFromRecommendationsDataDonationStudy: QuietDataDonationStudy {
 
     override func removeFromRecommendations() -> Bool {
+        true
+    }
+
+}
+
+private final class ConfirmedAvailabilityDataDonationStudy: QuietDataDonationStudy {
+
+    override var requiresConfirmedAvailability: Bool {
         true
     }
 
