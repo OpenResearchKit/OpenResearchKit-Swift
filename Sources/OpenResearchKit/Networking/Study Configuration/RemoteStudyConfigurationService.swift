@@ -15,7 +15,7 @@ public struct RemoteStudyConfigurationService: StudyConfigurationService {
     /// Calls the factory for each check with the study's current upload configuration.
     public init(
         clientFactory: @escaping (UploadConfiguration) -> any APIProtocol = {
-            Client(baseURL: $0.serverURL, apiKey: $0.apiKey)
+            Client(uploadConfiguration: $0)
         }
     ) {
         self.clientFactory = clientFactory

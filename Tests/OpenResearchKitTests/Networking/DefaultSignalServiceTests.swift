@@ -49,6 +49,21 @@ final class DefaultSignalServiceTests: XCTestCase {
         XCTAssertEqual(dataObject["status"] as? String, "completed")
     }
     
+    func testSend_CarriesTheDistributionChannelTheServiceWasGiven() async throws {
+        let state = RecordingSignalTransportState(responseStatus: .created)
+        let service = DefaultSignalService(
+            baseURL: URL(string: "https://research.example.com")!,
+            distributionChannel: .beta,
+            transport: RecordingSignalTransport(state: state)
+        )
+
+        try await service.send(signal: makeSignal())
+
+        let requests = await state.requests
+        let recordedRequest = try XCTUnwrap(requests.first)
+        XCTAssertEqual(recordedRequest.request.headerFields[DistributionChannel.headerFieldName], "beta")
+    }
+
     func testSend_OmitsPublicParticipantIdentifierWhenSignalDoesNotProvideOne() async throws {
         let state = RecordingSignalTransportState(responseStatus: .created)
         let service = DefaultSignalService(client: makeClient(state: state))

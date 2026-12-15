@@ -42,7 +42,7 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
         participationIsPossible: Bool = true,
         sharedAppGroupIdentifier: String? = nil,
         clientFactory: @escaping (UploadConfiguration) -> any APIProtocol = {
-            Client(baseURL: $0.serverURL, apiKey: $0.apiKey)
+            Client(uploadConfiguration: $0)
         },
         additionalQueryItems: @escaping (SurveyType) -> [URLQueryItem] = { _ in [] }
     ) {
