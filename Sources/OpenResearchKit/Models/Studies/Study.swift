@@ -522,34 +522,61 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
 
     private func appendNewJSONObjectsIfConsented(newObjects: [[String: JSONConvertible]]) {
         guard hasUserGivenConsent else { return }
-        
-        var existingFile = self.JSONFile
-        existingFile.append(contentsOf: newObjects)
-        self.saveAndUploadIfNeccessary(jsonFile: existingFile)
-    }
-    
-    private func saveAndUploadIfNeccessary(jsonFile: [ [String: Any] ]) {
-        if let jsonData = try? JSONSerialization.data(withJSONObject: jsonFile, options: .prettyPrinted) {
-            try? jsonData.write(to: jsonDataFilePath, options: .atomic)
-            self.uploadIfNecessary()
+
+        let fileURL = jsonDataFilePath
+        var coordinatorError: NSError?
+        var writeError: Error?
+
+        NSFileCoordinator().coordinate(writingItemAt: fileURL, options: .forReplacing, error: &coordinatorError) { url in
+            do {
+                var existing = readJSONFile(at: url)
+                existing.append(contentsOf: newObjects)
+                let data = try JSONSerialization.data(withJSONObject: existing, options: .prettyPrinted)
+                try data.write(to: url, options: .atomic)
+            } catch {
+                writeError = error
+            }
         }
+
+        if let error = coordinatorError ?? writeError {
+            Logger.research.error("Failed to record data for study \(self.studyIdentifier): \(String(describing: error), privacy: .public)")
+            return
+        }
+
+        self.uploadIfNecessary()
     }
     
     internal func resetLocalJSONFile() throws {
-        let fileManager = FileManager.default
-        
-        if fileManager.fileExists(atPath: jsonDataFilePath.path) {
-            try fileManager.removeItem(at: jsonDataFilePath)
+        let fileURL = jsonDataFilePath
+        var coordinatorError: NSError?
+        var removeError: Error?
+
+        NSFileCoordinator().coordinate(writingItemAt: fileURL, options: .forDeleting, error: &coordinatorError) { url in
+            if FileManager.default.fileExists(atPath: url.path) {
+                do {
+                    try FileManager.default.removeItem(at: url)
+                } catch {
+                    removeError = error
+                }
+            }
+        }
+
+        if let error = coordinatorError ?? removeError {
+            throw error
         }
     }
     
     internal var JSONFile: [[String: Any]] {
-        if let jsonData = try? Data(contentsOf: jsonDataFilePath),
+        readJSONFile(at: jsonDataFilePath)
+    }
+
+    private func readJSONFile(at url: URL) -> [[String: Any]] {
+        if let jsonData = try? Data(contentsOf: url),
            let decoded = try? JSONSerialization.jsonObject(with: jsonData, options: []),
-           let json = decoded as? [ [String: Any] ] {
+           let json = decoded as? [[String: Any]] {
             return json
         }
-        
+
         return []
     }
     

@@ -703,4 +703,46 @@ struct StudyFrameworkIntegrationTests {
         #expect(await gatedClient.callCount == 1)
     }
 
+    @Test("Concurrent appends to the main JSON file keep every row")
+    func concurrentAppendsKeepAllRows() async {
+        let client = ScriptedUploadClient()
+        let study = SnapshotTimerStudy.makeRunning(client: client, rows: 0)
+        defer { try? study.reset() }
+        _ = study.userIdentifier
+
+        await withTaskGroup(of: Void.self) { group in
+            for index in 0..<50 {
+                group.addTask {
+                    study.appendNewJSONObjects(newObjects: [["event": "concurrent-\(index)"]])
+                }
+            }
+        }
+
+        let events = Set(study.JSONFile.compactMap { $0["event"] as? String })
+        #expect(events.count == 50)
+    }
+
+    @Test("Direct upload and uploadBatch wait for a running sweep and do not duplicate uploads")
+    func directUploadAndBatchWaitForRunningSweep() async throws {
+        let client = ScriptedUploadClient(delay: 150_000_000)
+        let study = SnapshotTimerStudy.makeRunning(client: client, rows: 1)
+        defer { try? study.reset() }
+
+        let batch = try study.copyMainJSONToUpload()
+        let file = try #require(
+            FileManager.default.contentsOfDirectory(at: batch, includingPropertiesForKeys: nil).first
+        )
+
+        let sweep = Task { try await study.uploadRemainingPendingFiles() }
+        try await Task.sleep(nanoseconds: 30_000_000)
+
+        async let directBatch = study.studyFileManager.uploadBatch(study: study, batchDirectory: batch)
+        async let directFile: Void = study.studyFileManager.upload(study: study, file: file)
+
+        try await sweep.value
+        #expect(try await directBatch == false)
+        try await directFile
+        #expect(await client.callCount == 1)
+    }
+
 }

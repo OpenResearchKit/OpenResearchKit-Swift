@@ -202,8 +202,15 @@ public class StudyFileManager {
 
     public func upload(study: Study, file: URL) async throws {
         let timestamp = try uploadTimestamp(for: file, study: study)
-        await study.willUploadStudyFiles([file])
-        try await upload(study: study, file: file, timestamp: timestamp)
+        let existedBeforeWaiting = fileManager.fileExists(atPath: file.path)
+
+        try await UploadCoordinator.shared.run(key: uploadQueueKey(for: study)) {
+            if existedBeforeWaiting, !fileManager.fileExists(atPath: file.path) {
+                return
+            }
+            await study.willUploadStudyFiles([file])
+            try await upload(study: study, file: file, timestamp: timestamp)
+        }
     }
 
     private func upload(study: Study, file: URL, timestamp: String) async throws {
@@ -252,7 +259,16 @@ public class StudyFileManager {
     /// - Returns: `true` if a file was uploaded successfully.
     @discardableResult
     public func uploadBatch(study: Study, batchDirectory: URL, deleteEmptyDirectories: Bool = true) async throws -> Bool {
-        try await uploadBatchFiles(study: study, batchDirectory: batchDirectory).didUpload
+        try await UploadCoordinator.shared.run(key: uploadQueueKey(for: study)) {
+            guard fileManager.fileExists(atPath: batchDirectory.path) else {
+                return false
+            }
+            return try await uploadBatchFiles(study: study, batchDirectory: batchDirectory).didUpload
+        }
+    }
+
+    private func uploadQueueKey(for study: Study) -> String {
+        study.studyDirectory(type: .upload).resolvingSymlinksInPath().standardizedFileURL.path
     }
 
     private func uploadPass(
@@ -260,9 +276,7 @@ public class StudyFileManager {
         deleteEmptyDirectories: Bool,
         batches: () throws -> [URL]
     ) async throws {
-        let key = study.studyDirectory(type: .upload).resolvingSymlinksInPath().standardizedFileURL.path
-
-        let outcome = try await UploadCoordinator.shared.run(key: key) { () -> (didUpload: Bool, didEmpty: Bool, error: Error?) in
+        let outcome = try await UploadCoordinator.shared.run(key: uploadQueueKey(for: study)) { () -> (didUpload: Bool, didEmpty: Bool, error: Error?) in
             let batchDirectories = try batches()
             guard !batchDirectories.isEmpty else {
                 return (false, false, nil)
