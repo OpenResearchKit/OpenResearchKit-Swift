@@ -21,6 +21,14 @@ public class RemoteEnrollmentService: EnrollmentService {
         self.client = client
     }
 
+    /// Uses a client configured with the server, API key, and distribution channel of the upload configuration.
+    public convenience init(
+        uploadConfiguration: UploadConfiguration,
+        transport: any ClientTransport = URLSessionTransport()
+    ) {
+        self.init(client: Client(uploadConfiguration: uploadConfiguration, transport: transport))
+    }
+
     @available(*, deprecated, message: "Pass an APIProtocol implementation to init(client:).")
     public convenience init(
         serverURL: URL,

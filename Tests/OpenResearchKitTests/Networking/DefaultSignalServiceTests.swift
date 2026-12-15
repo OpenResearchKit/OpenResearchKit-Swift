@@ -61,7 +61,17 @@ final class DefaultSignalServiceTests: XCTestCase {
 
         let requests = await state.requests
         let recordedRequest = try XCTUnwrap(requests.first)
-        XCTAssertEqual(recordedRequest.request.headerFields[DistributionChannel.headerFieldName], "beta")
+        XCTAssertEqual(recordedRequest.request.headerFields[DistributionChannelMiddleware.headerFieldName], "beta")
+    }
+
+    func testSubclassCanCallDesignatedBaseURLSessionInitializer() {
+        final class CustomSignalService: DefaultSignalService {
+            init(url: URL) {
+                super.init(baseURL: url, session: .shared)
+            }
+        }
+
+        _ = CustomSignalService(url: URL(string: "https://research.example.com")!)
     }
 
     func testSend_OmitsPublicParticipantIdentifierWhenSignalDoesNotProvideOne() async throws {

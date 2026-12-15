@@ -8,7 +8,7 @@
 
 import Foundation
 
-public struct UploadConfiguration {
+public struct UploadConfiguration: Sendable, Equatable {
 
     public let uploadFrequency: TimeInterval
     public let serverURL: URL
