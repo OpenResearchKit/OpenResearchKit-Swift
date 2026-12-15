@@ -38,16 +38,13 @@ open class DefaultSignalService: SignalService {
     private let client: any APIProtocol
     
     public init(baseURL: URL, session: URLSession = .shared) {
+        // The same client as every other request to the study backend, signals need no API key.
         self.client = Client(
-            serverURL: baseURL,
-            configuration: .init(dateTranscoder: .iso8601WithFractionalSeconds),
+            baseURL: baseURL,
+            apiKey: nil,
             transport: URLSessionTransport(
                 configuration: URLSessionTransport.Configuration(session: session)
-            ),
-            middlewares: [
-                AcceptLanguageMiddleware(),
-                GeneratedHeaderParameterDecodingMiddleware(),
-            ]
+            )
         )
     }
     

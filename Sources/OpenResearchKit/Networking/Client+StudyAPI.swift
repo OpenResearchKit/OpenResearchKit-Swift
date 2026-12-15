@@ -18,6 +18,7 @@ public extension Client {
     ) {
         var middlewares: [any ClientMiddleware] = [
             AcceptLanguageMiddleware(),
+            DistributionChannelMiddleware(),
             GeneratedHeaderParameterDecodingMiddleware(),
         ]
         
