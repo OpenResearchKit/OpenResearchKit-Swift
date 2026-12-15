@@ -42,7 +42,7 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
         participationIsPossible: Bool = true,
         sharedAppGroupIdentifier: String? = nil,
         clientFactory: @escaping (UploadConfiguration) -> any APIProtocol = {
-            Client(baseURL: $0.serverURL, apiKey: $0.apiKey)
+            Client(uploadConfiguration: $0)
         },
         additionalQueryItems: @escaping (SurveyType) -> [URLQueryItem] = { _ in [] }
     ) {
@@ -151,6 +151,15 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
         return false
     }
     
+    /// Whether the `Study` is recommended only after the study backend confirmed that it is available, in this process.
+    ///
+    /// By default a `Study` is recommended on its local rules when the study backend has no configuration for it (404)
+    /// or cannot be reached and no earlier answer is known. A `Study` that returns `true` here is not recommended in those cases,
+    /// so that nobody is invited to it while the study team has closed it. An answer the backend gave earlier in this process still counts.
+    open var requiresConfirmedAvailability: Bool {
+        false
+    }
+
     /// A `Study` will only get recommended if and only if the user is eligible via `isEligible` and the `Study` is
     /// not removed from recommendations via `removeFromRecommendations`.
     var meetsRecommendationCriteria: Bool {

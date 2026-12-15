@@ -13,11 +13,19 @@ public struct UploadConfiguration {
     public let uploadFrequency: TimeInterval
     public let serverURL: URL
     public let apiKey: String?
+    /// Sent with every request of the study. `nil` sends none, and the study backend answers as for `production`.
+    public let distributionChannel: DistributionChannel?
 
-    public init(serverURL: URL, uploadFrequency: TimeInterval, apiKey: String) {
+    public init(
+        serverURL: URL,
+        uploadFrequency: TimeInterval,
+        apiKey: String,
+        distributionChannel: DistributionChannel? = nil
+    ) {
         self.uploadFrequency = uploadFrequency
         self.serverURL = serverURL
         self.apiKey = apiKey
+        self.distributionChannel = distributionChannel
     }
     
     func isUploadDue(lastUpload: Date) -> Bool {

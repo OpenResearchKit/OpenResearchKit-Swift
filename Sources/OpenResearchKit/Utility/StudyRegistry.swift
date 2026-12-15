@@ -155,13 +155,29 @@ public class StudyRegistry: ObservableObject {
             }
 
             isAvailableByStudyIdentifier.removeValue(forKey: study.studyIdentifier)
+
+            // Without a configuration on the server only the local rules decide, unless the study asks for a confirmed answer.
+            if study.requiresConfirmedAvailability {
+                Logger.research.error("Study \(study.studyIdentifier, privacy: .public) requires a confirmed availability, but the study backend has no configuration for it. It is not recommended.")
+                return false
+            }
+
             return true
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             Logger.research.error("Failed to refresh recommendation availability for study \(study.studyIdentifier, privacy: .public): \(String(describing: error), privacy: .public)")
 
-            return isAvailableByStudyIdentifier[study.studyIdentifier] ?? true
+            if let isAvailable = isAvailableByStudyIdentifier[study.studyIdentifier] {
+                return isAvailable
+            }
+
+            if study.requiresConfirmedAvailability {
+                Logger.research.info("Study \(study.studyIdentifier, privacy: .public) is not recommended until the study backend confirms that it is available.")
+                return false
+            }
+
+            return true
         }
     }
 

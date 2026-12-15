@@ -37,17 +37,30 @@ open class DefaultSignalService: SignalService {
     
     private let client: any APIProtocol
     
-    public init(baseURL: URL, session: URLSession = .shared) {
-        self.client = Client(
-            serverURL: baseURL,
-            configuration: .init(dateTranscoder: .iso8601WithFractionalSeconds),
+    /// - Parameter distributionChannel: Sent with every signal, as with the other requests of the app's studies.
+    public convenience init(
+        baseURL: URL,
+        distributionChannel: DistributionChannel? = nil,
+        session: URLSession = .shared
+    ) {
+        self.init(
+            baseURL: baseURL,
+            distributionChannel: distributionChannel,
             transport: URLSessionTransport(
                 configuration: URLSessionTransport.Configuration(session: session)
-            ),
-            middlewares: [
-                AcceptLanguageMiddleware(),
-                GeneratedHeaderParameterDecodingMiddleware(),
-            ]
+            )
+        )
+    }
+    
+    convenience init(baseURL: URL, distributionChannel: DistributionChannel?, transport: any ClientTransport) {
+        // The same client as every other request to the study backend, signals need no API key.
+        self.init(
+            client: Client(
+                baseURL: baseURL,
+                apiKey: nil,
+                distributionChannel: distributionChannel,
+                transport: transport
+            )
         )
     }
     
