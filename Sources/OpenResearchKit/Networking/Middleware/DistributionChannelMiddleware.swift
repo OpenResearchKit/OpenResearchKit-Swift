@@ -10,6 +10,8 @@ import OpenAPIRuntime
 /// Adds the channel the app was installed from to every request to the study backend.
 public struct DistributionChannelMiddleware {
 
+    static let headerFieldName = HTTPField.Name("X-Distribution-Channel")!
+
     private let channel: DistributionChannel
 
     public init(channel: DistributionChannel) {
@@ -28,7 +30,7 @@ extension DistributionChannelMiddleware: ClientMiddleware {
         next: (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
     ) async throws -> (HTTPResponse, HTTPBody?) {
         var request = request
-        request.headerFields[DistributionChannel.headerFieldName] = channel.rawValue
+        request.headerFields[Self.headerFieldName] = channel.rawValue
 
         return try await next(request, body, baseURL)
     }

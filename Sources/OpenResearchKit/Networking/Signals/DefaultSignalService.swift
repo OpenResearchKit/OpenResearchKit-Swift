@@ -38,13 +38,15 @@ open class DefaultSignalService: SignalService {
     private let client: any APIProtocol
     
     /// - Parameter distributionChannel: Sent with every signal, as with the other requests of the app's studies.
-    public convenience init(
+    public init(
         baseURL: URL,
         distributionChannel: DistributionChannel? = nil,
         session: URLSession = .shared
     ) {
-        self.init(
+        // The same client as every other request to the study backend, signals need no API key.
+        self.client = Client(
             baseURL: baseURL,
+            apiKey: nil,
             distributionChannel: distributionChannel,
             transport: URLSessionTransport(
                 configuration: URLSessionTransport.Configuration(session: session)

@@ -3,9 +3,6 @@
 //  OpenResearchKit
 //
 
-import Foundation
-import HTTPTypes
-
 /// Who a build of the app is meant for, independent of the platform and the store.
 ///
 /// The study backend can answer differently for each channel, for example open a study to beta testers only,
@@ -23,7 +20,4 @@ public enum DistributionChannel: String, CaseIterable, Sendable {
     case beta
     /// Builds of the developers.
     case development
-
-    /// The header field that carries the channel on every request to the study backend.
-    public static let headerFieldName = HTTPField.Name("X-Distribution-Channel")!
 }
