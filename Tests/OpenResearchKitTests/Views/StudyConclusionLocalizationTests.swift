@@ -22,6 +22,8 @@ struct StudyConclusionLocalizationTests {
         "Final survey completed",
         "Thank you for answering the final questions.",
         "Finish participation",
+        "Your study data could not be sent",
+        "Check your internet connection and try again.",
         "Study Period Ended",
         "Thank you for taking part. Please complete the final survey to finish your participation.",
         "Start Final Survey"

@@ -56,7 +56,8 @@ For such a study:
 - `isActive` stays `true` after the study period until the participant acknowledges completion. Data collection still ends with the study period.
 - `isAwaitingConclusionSurvey` is `true` after the study period while the configured conclusion survey is pending.
 - A successful conclusion survey records only the survey completion. `isAwaitingCompletionAcknowledgement` then becomes `true`. Without a conclusion survey, it becomes `true` when the study period ends.
-- `acknowledgeCompletion()` completes the study and stores the completion date. It does nothing during the study period, while the survey is pending, or after an early withdrawal. Repeated calls keep the original completion date. Completion is not recorded as an early withdrawal.
+- `finishParticipation()` sends the final study data and then completes the study. It throws while the data cannot be sent, for example without a connection or on transient HTTP errors (408, 429, 5xx), and the study stays pending. If the server permanently rejects a file with another HTTP 4xx status, the study completes and the file stays queued.
+- `acknowledgeCompletion()` completes the study and stores the completion date without uploading anything. It does nothing during the study period, while the survey is pending, or after an early withdrawal. Repeated calls keep the original completion date. Completion is not recorded as an early withdrawal.
 
 Completing the study notifies the `StudyRegistry`, which then no longer returns it as `currentActiveStudy`. For every study, a failed conclusion survey leaves the survey and the study pending. Closing the survey also leaves it pending.
 
@@ -67,7 +68,8 @@ stateDiagram-v2
     Running --> AwaitingAcknowledgement: Study period ends, no survey
     SurveyPending --> SurveyPending: Survey fails or is closed
     SurveyPending --> AwaitingAcknowledgement: Survey succeeds
-    AwaitingAcknowledgement --> Completed: acknowledgeCompletion()
+    AwaitingAcknowledgement --> AwaitingAcknowledgement: Final upload fails
+    AwaitingAcknowledgement --> Completed: finishParticipation()
     Running --> Withdrawn: terminateParticipationImmediately()
 ```
 
@@ -75,7 +77,7 @@ stateDiagram-v2
 
 ### Conclusion views
 
-`StudyConclusionFlow` shows your content while the study runs. After the study period it shows `StudyConclusionSurveyView` until the conclusion survey succeeds, then the thank-you screen with **Finish participation**. It switches at the study end by itself and adds no background, so it fits inside a screen of your own:
+`StudyConclusionFlow` shows your content while the study runs. After the study period it shows `StudyConclusionSurveyView` until the conclusion survey succeeds, then the thank-you screen with **Finish participation**. It switches at the study end by itself and adds no background, so it fits inside a screen of your own. **Finish participation** calls `finishParticipation()`: it shows a progress indicator while the final data is sent, and an alert if sending fails so the participant can try again.
 
 ```swift
 NavigationStack {
@@ -246,7 +248,7 @@ UploadConfiguration(
 )
 ```
 
-The generated OpenAPI client sends the API key as the `X-API-Key` header. Local files that are ready for upload are staged in timestamped batches under `OpenResearchKit/Studies/<study>/upload/yyyyMMdd_HHmmss/`. A successful upload removes each uploaded local file and then marks the study upload as successful after the whole batch sweep completes.
+The generated OpenAPI client sends the API key as the `X-API-Key` header. `uploadIfNecessary()` stages a snapshot of the study data once per `uploadFrequency`, in a timestamped batch under `OpenResearchKit/Studies/<study>/upload/yyyyMMdd_HHmmss/`, stores the time as `lastSnapshotDate`, and uploads only that new batch via `uploadStagedBatch(study:batchDirectory:)`. Calling `uploadRemainingPendingFiles()` (or `uploadStudyFolder(study:)`) sweeps all pending batches, newest first, and throws after trying the remaining files if any file fails. A successful upload removes the local file and updates `lastSuccessfulUploadDate`. That date does not decide when the next snapshot is due, so a late upload of an old batch cannot postpone new data.
 
 ### Optional live upload integration tests
 

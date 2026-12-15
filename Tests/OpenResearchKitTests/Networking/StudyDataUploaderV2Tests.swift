@@ -126,8 +126,8 @@ final class StudyDataUploaderV2Tests: XCTestCase {
         XCTAssertEqual(
             willUploadStudyFileNames,
             [
-                ["first-upload.json", "second-upload.json"],
-                ["third-upload.json"]
+                ["third-upload.json"],
+                ["first-upload.json", "second-upload.json"]
             ]
         )
 
@@ -148,7 +148,12 @@ final class StudyDataUploaderV2Tests: XCTestCase {
         let study = UploadTestStudy.makeStudy(id: "FailedUploadStudy-\(UUID().uuidString)")
         let file = try createUploadFile(study: study, timestamp: "20260428_120000", name: "upload.json")
 
-        try await manager.uploadStudyFolder(study: study)
+        do {
+            try await manager.uploadStudyFolder(study: study)
+            XCTFail("Expected failed upload pass to throw UploadError.")
+        } catch is UploadError {
+            // Expected: failed files stay queued and the pass throws UploadError.
+        }
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path))

@@ -199,7 +199,7 @@ public class StudyFileManager {
     }
     
     // MARK: - Uploading -
-    
+
     public func upload(study: Study, file: URL) async throws {
         let timestamp = try uploadTimestamp(for: file, study: study)
         await study.willUploadStudyFiles([file])
@@ -207,7 +207,6 @@ public class StudyFileManager {
     }
 
     private func upload(study: Study, file: URL, timestamp: String) async throws {
-
         // Upload the study data to the configured study backend.
         try await uploader.uploadFile(
             filePath: file,
@@ -217,43 +216,33 @@ public class StudyFileManager {
             timestamp: timestamp,
             fileName: file.lastPathComponent
         )
-        
-        // Delete the file after successful upload (or keep track of successful uploads any other way)
+
+        // Delete the file after successful upload.
         try self.deleteFile(study: study, url: file)
-        
     }
-    
+
     // MARK: - Upload Remaining Files -
-    
-    public func uploadStudyFolder(study: Study, deleteEmptyDirectories: Bool = true) async throws {
-        
-        let uploadDirectory = study.studyDirectory(type: .upload)
-        let batchDirectories = try uploadBatchDirectories(in: uploadDirectory)
-        var didUploadFile = false
 
-        for batchDirectory in batchDirectories {
-            
-            if try await self.uploadBatch(study: study, batchDirectory: batchDirectory, deleteEmptyDirectories: deleteEmptyDirectories) {
-                didUploadFile = true
-            }
-            
-            if deleteEmptyDirectories {
-                try removeEmptyDirectories(under: batchDirectory)
-            }
-            
+    /// Uploads a single newly staged batch directory without sweeping older pending batches.
+    public func uploadStagedBatch(
+        study: Study,
+        batchDirectory: URL,
+        deleteEmptyDirectories: Bool = true
+    ) async throws {
+        try await uploadPass(study: study, deleteEmptyDirectories: deleteEmptyDirectories) {
+            fileManager.fileExists(atPath: batchDirectory.path) ? [batchDirectory] : []
         }
-        
-        if didUploadFile {
-            study.markUploadSuccessful()
-            try await study.didUploadStudyFolder()
-        }
-
-        if isUploadFolderEmpty(study: study) {
-            try await study.didFinishAllPendingUploads()
-        }
-
     }
-    
+
+    /// Uploads all pending batch directories of the study, newest batch first.
+    ///
+    /// Sweeps all pending batches before throwing if any file could not be uploaded.
+    public func uploadStudyFolder(study: Study, deleteEmptyDirectories: Bool = true) async throws {
+        try await uploadPass(study: study, deleteEmptyDirectories: deleteEmptyDirectories) {
+            try uploadBatchDirectories(in: study.studyDirectory(type: .upload))
+        }
+    }
+
     /// Uploads a batch directory to the configured backend.
     ///
     /// - Parameters:
@@ -263,30 +252,88 @@ public class StudyFileManager {
     /// - Returns: `true` if a file was uploaded successfully.
     @discardableResult
     public func uploadBatch(study: Study, batchDirectory: URL, deleteEmptyDirectories: Bool = true) async throws -> Bool {
-        
+        try await uploadBatchFiles(study: study, batchDirectory: batchDirectory).didUpload
+    }
+
+    private func uploadPass(
+        study: Study,
+        deleteEmptyDirectories: Bool,
+        batches: () throws -> [URL]
+    ) async throws {
+        let key = study.studyDirectory(type: .upload).resolvingSymlinksInPath().standardizedFileURL.path
+
+        let outcome = try await UploadCoordinator.shared.run(key: key) { () -> (didUpload: Bool, didEmpty: Bool, error: Error?) in
+            let batchDirectories = try batches()
+            guard !batchDirectories.isEmpty else {
+                return (false, false, nil)
+            }
+
+            var didUpload = false
+            var primaryError: Error?
+
+            for batchDirectory in batchDirectories {
+                let result = try await uploadBatchFiles(study: study, batchDirectory: batchDirectory)
+                didUpload = didUpload || result.didUpload
+                primaryError = preferredError(current: primaryError, candidate: result.error)
+
+                if deleteEmptyDirectories {
+                    try removeEmptyDirectories(under: batchDirectory)
+                }
+            }
+
+            if didUpload {
+                study.markUploadSuccessful()
+            }
+
+            return (didUpload, isUploadFolderEmpty(study: study), primaryError)
+        }
+
+        if outcome.didUpload {
+            try await study.didUploadStudyFolder()
+        }
+
+        if outcome.didEmpty && isUploadFolderEmpty(study: study) {
+            try await study.didFinishAllPendingUploads()
+        }
+
+        if let error = outcome.error {
+            throw error
+        }
+    }
+
+    private func uploadBatchFiles(study: Study, batchDirectory: URL) async throws -> (didUpload: Bool, error: Error?) {
         let timestamp = batchDirectory.lastPathComponent
         let files = try uploadableFiles(in: batchDirectory)
-        
-        var didUploadFile = false
-        
+        var didUpload = false
+        var primaryError: Error?
+
         try validateUniqueUploadFileNames(files: files, timestamp: timestamp)
 
         if !files.isEmpty {
             await study.willUploadStudyFiles(files)
         }
-        
+
         for source in files {
             do {
                 Logger.research.info("Uploading file '\(source.absoluteString)' of study '\(study.studyIdentifier)' from batch '\(timestamp, privacy: .public)'...")
-                
+
                 try await upload(study: study, file: source, timestamp: timestamp)
-                didUploadFile = true
+                didUpload = true
             } catch {
                 Logger.research.error("Uploading file '\(source.absoluteString)' of study '\(study.studyIdentifier)' from batch '\(timestamp, privacy: .public)' failed: \(String(describing: error)).")
+                primaryError = preferredError(current: primaryError, candidate: error)
             }
         }
-        
-        return didUploadFile
+
+        return (didUpload, primaryError)
+    }
+
+    private func preferredError(current: Error?, candidate: Error?) -> Error? {
+        guard let candidate else { return current }
+        guard let current else { return candidate }
+        let currentIsPermanent = (current as? UploadError)?.isPermanentServerRejection == true
+        let candidateIsPermanent = (candidate as? UploadError)?.isPermanentServerRejection == true
+        return (currentIsPermanent && !candidateIsPermanent) ? candidate : current
     }
     
     /// Using this assumes that all data residing in the upload directory was already consented for sharing.
@@ -444,7 +491,7 @@ public class StudyFileManager {
             directories.append(item)
         }
 
-        return directories.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        return directories.sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
 
     private func uploadableFiles(in directory: URL) throws -> [URL] {
@@ -527,6 +574,28 @@ public class StudyFileManager {
 
     private func isDirectoryEmpty(_ directory: URL) throws -> Bool {
         try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: []).isEmpty
+    }
+
+}
+
+/// Serializes upload passes per study upload directory so concurrent callers never upload the same file twice.
+private actor UploadCoordinator {
+
+    static let shared = UploadCoordinator()
+
+    private var tails: [String: Task<Void, Never>] = [:]
+
+    func run<T>(key: String, _ operation: () async throws -> T) async rethrows -> T {
+        let previous = tails[key]
+        var finish: AsyncStream<Void>.Continuation!
+        let stream = AsyncStream<Void> { finish = $0 }
+        tails[key] = Task {
+            await previous?.value
+            for await _ in stream {}
+        }
+        defer { finish.finish() }
+        await previous?.value
+        return try await operation()
     }
 
 }

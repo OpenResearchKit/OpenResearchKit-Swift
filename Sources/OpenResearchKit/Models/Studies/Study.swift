@@ -530,7 +530,7 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
     
     private func saveAndUploadIfNeccessary(jsonFile: [ [String: Any] ]) {
         if let jsonData = try? JSONSerialization.data(withJSONObject: jsonFile, options: .prettyPrinted) {
-            try? jsonData.write(to: jsonDataFilePath)
+            try? jsonData.write(to: jsonDataFilePath, options: .atomic)
             self.uploadIfNecessary()
         }
     }
@@ -595,22 +595,30 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
 
     }
 
+    /// Stages a new snapshot when one is due and uploads that snapshot batch.
     open func uploadIfNecessary() {
 
-        if shouldUpload() {
-            do {
-                try self.copyMainJSONToUpload()
-            } catch {
-                Logger.research.error("Failed to stage main JSON for upload of study \(self.studyIdentifier): \(String(describing: error), privacy: .public)")
+        guard shouldUpload() else {
+            return
+        }
+
+        let batchDirectory: URL
+        do {
+            batchDirectory = try copyMainJSONToUpload()
+        } catch {
+            Logger.research.error("Failed to stage main JSON for upload of study \(self.studyIdentifier): \(String(describing: error), privacy: .public)")
+            return
         }
 
         Task {
             do {
-                    try await self.studyFileManager.uploadStudyFolder(study: self)
+                try await self.studyFileManager.uploadStagedBatch(
+                    study: self,
+                    batchDirectory: batchDirectory
+                )
             } catch {
-                Logger.research.error("Failed to upload files for study \(self.studyIdentifier): \(String(describing: error), privacy: .public)")
+                Logger.research.error("Failed to upload snapshot for study \(self.studyIdentifier): \(String(describing: error), privacy: .public)")
             }
-        }
         }
 
     }
@@ -639,7 +647,8 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
         self.updateUploadDate(newDate: newDate)
     }
 
-    public func copyMainJSONToUpload(date: Date? = nil) throws {
+    @discardableResult
+    public func copyMainJSONToUpload(date: Date? = nil) throws -> URL {
 
         let date = date ?? dateGenerator.generate()
         let destinationDirectory = try studyFileManager
@@ -653,6 +662,8 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
             }
             current = date
         }
+
+        return destinationDirectory
         
     }
 
@@ -667,12 +678,8 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
         let fileManager = FileManager.default
         let destination = destinationDirectory.appendingPathComponent(mainFileName)
 
-        if fileManager.fileExists(atPath: destination.path) {
-            try fileManager.removeItem(at: destination)
-        }
-
         if fileManager.fileExists(atPath: jsonDataFilePath.path) {
-            try fileManager.copyItem(at: jsonDataFilePath, to: destination)
+            try Data(contentsOf: jsonDataFilePath).write(to: destination, options: .atomic)
         } else {
             try Data("[]".utf8).write(to: destination, options: .atomic)
             Logger.research.info("Created an empty main JSON snapshot because the study has no recorded data yet.")
