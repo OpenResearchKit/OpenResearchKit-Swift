@@ -224,7 +224,7 @@ class UploadsDataTest: XCTestCase {
         XCTAssertEqual(savedData[2]["event"] as? String, "third")
     }
 
-    // MARK: - shouldUpload Tests
+    // MARK: - shouldCreateSnapshot Tests
 
     func testShouldUpload_ReturnsTrueWhenNoLastUploadDateAndConsentPresent() {
         // Arrange
@@ -235,7 +235,7 @@ class UploadsDataTest: XCTestCase {
         
         study.saveUserConsentHasBeenGiven {
             // Act & Assert
-            XCTAssertTrue(study.shouldUpload(), "Should upload when no previous upload date exists")
+            XCTAssertTrue(study.shouldCreateSnapshot(), "Should upload when no previous upload date exists")
         }
 
     }
@@ -254,7 +254,7 @@ class UploadsDataTest: XCTestCase {
         study.updateUploadDate(newDate: twoHoursAgo)
 
         // Act & Assert
-        XCTAssertTrue(study.shouldUpload(), "Should upload when frequency threshold is exceeded")
+        XCTAssertTrue(study.shouldCreateSnapshot(), "Should upload when frequency threshold is exceeded")
     }
 
     func testShouldUpload_ReturnsFalseWhenUploadFrequencyNotExceeded() {
@@ -272,7 +272,7 @@ class UploadsDataTest: XCTestCase {
 
         // Act & Assert
         XCTAssertFalse(
-            study.shouldUpload(), "Should not upload when frequency threshold is not exceeded")
+            study.shouldCreateSnapshot(), "Should not upload when frequency threshold is not exceeded")
     }
 
     // MARK: - studyDirectory Tests

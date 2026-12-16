@@ -601,19 +601,22 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
     // MARK: - Upload
     
     /// Whether a new snapshot of the study data is due.
-    open func shouldUpload() -> Bool {
+    ///
+    /// This only decides when the main study file is copied into a new upload batch.
+    /// Pending batches are uploaded independently of it, see `uploadPendingFiles()`.
+    open func shouldCreateSnapshot() -> Bool {
         
-        // If the participant has not consented into the study, we don't allow uploads.
+        // Without consent no data is collected, so no snapshot is created.
         if !hasUserGivenConsent {
             return false
         }
         
-        // If no snapshot was ever created, the data should be uploaded.
+        // If no snapshot was ever created, one is due.
         guard let lastSnapshotDate = lastSnapshotDate ?? lastSuccessfulUploadDate else {
             return true
         }
         
-        // If the study is still treated active and the uploadConfiguration instructs us to upload, we upload.
+        // While the study is active, a snapshot is due once per upload frequency.
         if isActive {
             return uploadConfiguration.isUploadDue(lastUpload: lastSnapshotDate)
         }
@@ -622,29 +625,48 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
 
     }
 
-    /// Stages a new snapshot when one is due and uploads that snapshot batch.
+    /// Copies the study data into a new upload batch for the given date.
+    ///
+    /// Override this to stage additional files in the same batch; call `super` to stage the main study file.
+    open func createSnapshot(date: Date) throws {
+        try copyMainJSONToUpload(date: date)
+    }
+
+    /// Creates a snapshot when one is due, then uploads all pending data.
+    ///
+    /// Uploading does not depend on whether a snapshot was created: every call retries all batches
+    /// that are still pending, for example after an earlier attempt failed without a connection.
     open func uploadIfNecessary() {
 
-        guard shouldUpload() else {
-            return
+        if shouldCreateSnapshot() {
+            do {
+                try createSnapshot(date: dateGenerator.generate())
+            } catch {
+                Logger.research.error("Failed to create a snapshot for study \(self.studyIdentifier): \(String(describing: error), privacy: .public)")
+            }
         }
 
-        let batchDirectory: URL
-        do {
-            batchDirectory = try copyMainJSONToUpload()
-        } catch {
-            Logger.research.error("Failed to stage main JSON for upload of study \(self.studyIdentifier): \(String(describing: error), privacy: .public)")
+        uploadPendingFiles()
+
+    }
+
+    /// Uploads all pending batches of this study in the background, newest first.
+    ///
+    /// Does nothing when no data is pending. Calls made while an upload pass is running are combined
+    /// into a single follow-up pass, so new batches are picked up without sending a request per call.
+    /// Files the server permanently rejected are not retried by this method until the next app launch;
+    /// `uploadRemainingPendingFiles()` still retries them.
+    public func uploadPendingFiles() {
+
+        guard !studyFileManager.isUploadFolderEmpty(study: self) else {
             return
         }
 
         Task {
             do {
-                try await self.studyFileManager.uploadStagedBatch(
-                    study: self,
-                    batchDirectory: batchDirectory
-                )
+                try await self.studyFileManager.uploadPendingStudyFolder(study: self)
             } catch {
-                Logger.research.error("Failed to upload snapshot for study \(self.studyIdentifier): \(String(describing: error), privacy: .public)")
+                Logger.research.error("Failed to upload pending files for study \(self.studyIdentifier): \(String(describing: error), privacy: .public)")
             }
         }
 
@@ -674,6 +696,7 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
         self.updateUploadDate(newDate: newDate)
     }
 
+    /// Copies the main study file into the upload batch for `date` (default: now) and returns the batch directory.
     @discardableResult
     public func copyMainJSONToUpload(date: Date? = nil) throws -> URL {
 

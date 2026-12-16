@@ -230,24 +230,22 @@ public class StudyFileManager {
 
     // MARK: - Upload Remaining Files -
 
-    /// Uploads a single newly staged batch directory without sweeping older pending batches.
-    public func uploadStagedBatch(
-        study: Study,
-        batchDirectory: URL,
-        deleteEmptyDirectories: Bool = true
-    ) async throws {
-        try await uploadPass(study: study, deleteEmptyDirectories: deleteEmptyDirectories) {
-            fileManager.fileExists(atPath: batchDirectory.path) ? [batchDirectory] : []
-        }
-    }
-
     /// Uploads all pending batch directories of the study, newest batch first.
     ///
     /// Sweeps all pending batches before throwing if any file could not be uploaded.
     public func uploadStudyFolder(study: Study, deleteEmptyDirectories: Bool = true) async throws {
-        try await uploadPass(study: study, deleteEmptyDirectories: deleteEmptyDirectories) {
-            try uploadBatchDirectories(in: study.studyDirectory(type: .upload))
-        }
+        try await uploadPass(study: study, deleteEmptyDirectories: deleteEmptyDirectories, isAutomatic: false)
+    }
+
+    /// Uploads all pending batch directories of the study, newest batch first, for automatic retries.
+    ///
+    /// Unlike `uploadStudyFolder(study:)`, calls made while another automatic pass of the same study waits
+    /// to start are combined into that pass, which picks up every batch staged before it starts. Files the
+    /// server permanently rejected earlier in this process are skipped.
+    /// - Returns: `false` if the call was combined into an automatic pass that was already waiting.
+    @discardableResult
+    public func uploadPendingStudyFolder(study: Study, deleteEmptyDirectories: Bool = true) async throws -> Bool {
+        try await uploadPass(study: study, deleteEmptyDirectories: deleteEmptyDirectories, isAutomatic: true)
     }
 
     /// Uploads a batch directory to the configured backend.
@@ -263,7 +261,7 @@ public class StudyFileManager {
             guard fileManager.fileExists(atPath: batchDirectory.path) else {
                 return false
             }
-            return try await uploadBatchFiles(study: study, batchDirectory: batchDirectory).didUpload
+            return try await uploadBatchFiles(study: study, batchDirectory: batchDirectory, skipsRejectedFiles: false).didUpload
         }
     }
 
@@ -271,13 +269,15 @@ public class StudyFileManager {
         study.studyDirectory(type: .upload).resolvingSymlinksInPath().standardizedFileURL.path
     }
 
+    @discardableResult
     private func uploadPass(
         study: Study,
         deleteEmptyDirectories: Bool,
-        batches: () throws -> [URL]
-    ) async throws {
-        let outcome = try await UploadCoordinator.shared.run(key: uploadQueueKey(for: study)) { () -> (didUpload: Bool, didEmpty: Bool, error: Error?) in
-            let batchDirectories = try batches()
+        isAutomatic: Bool
+    ) async throws -> Bool {
+        let key = uploadQueueKey(for: study)
+        let operation = { [self] () async throws -> (didUpload: Bool, didEmpty: Bool, error: Error?) in
+            let batchDirectories = try uploadBatchDirectories(in: study.studyDirectory(type: .upload))
             guard !batchDirectories.isEmpty else {
                 return (false, false, nil)
             }
@@ -286,7 +286,11 @@ public class StudyFileManager {
             var primaryError: Error?
 
             for batchDirectory in batchDirectories {
-                let result = try await uploadBatchFiles(study: study, batchDirectory: batchDirectory)
+                let result = try await uploadBatchFiles(
+                    study: study,
+                    batchDirectory: batchDirectory,
+                    skipsRejectedFiles: isAutomatic
+                )
                 didUpload = didUpload || result.didUpload
                 primaryError = preferredError(current: primaryError, candidate: result.error)
 
@@ -302,6 +306,16 @@ public class StudyFileManager {
             return (didUpload, isUploadFolderEmpty(study: study), primaryError)
         }
 
+        let outcome: (didUpload: Bool, didEmpty: Bool, error: Error?)
+        if isAutomatic {
+            guard let coalescedOutcome = try await UploadCoordinator.shared.runCoalesced(key: key, operation) else {
+                return false
+            }
+            outcome = coalescedOutcome
+        } else {
+            outcome = try await UploadCoordinator.shared.run(key: key, operation)
+        }
+
         if outcome.didUpload {
             try await study.didUploadStudyFolder()
         }
@@ -313,15 +327,31 @@ public class StudyFileManager {
         if let error = outcome.error {
             throw error
         }
+
+        return true
     }
 
-    private func uploadBatchFiles(study: Study, batchDirectory: URL) async throws -> (didUpload: Bool, error: Error?) {
+    private func uploadBatchFiles(
+        study: Study,
+        batchDirectory: URL,
+        skipsRejectedFiles: Bool
+    ) async throws -> (didUpload: Bool, error: Error?) {
         let timestamp = batchDirectory.lastPathComponent
-        let files = try uploadableFiles(in: batchDirectory)
+        var files = try uploadableFiles(in: batchDirectory)
         var didUpload = false
         var primaryError: Error?
 
         try validateUniqueUploadFileNames(files: files, timestamp: timestamp)
+
+        if skipsRejectedFiles {
+            var retryableFiles: [URL] = []
+            for file in files {
+                if await !UploadCoordinator.shared.isPermanentlyRejected(rejectionKey(for: file)) {
+                    retryableFiles.append(file)
+                }
+            }
+            files = retryableFiles
+        }
 
         if !files.isEmpty {
             await study.willUploadStudyFiles(files)
@@ -332,14 +362,22 @@ public class StudyFileManager {
                 Logger.research.info("Uploading file '\(source.absoluteString)' of study '\(study.studyIdentifier)' from batch '\(timestamp, privacy: .public)'...")
 
                 try await upload(study: study, file: source, timestamp: timestamp)
+                await UploadCoordinator.shared.setPermanentlyRejected(false, key: rejectionKey(for: source))
                 didUpload = true
             } catch {
                 Logger.research.error("Uploading file '\(source.absoluteString)' of study '\(study.studyIdentifier)' from batch '\(timestamp, privacy: .public)' failed: \(String(describing: error)).")
+                if (error as? UploadError)?.isPermanentServerRejection == true {
+                    await UploadCoordinator.shared.setPermanentlyRejected(true, key: rejectionKey(for: source))
+                }
                 primaryError = preferredError(current: primaryError, candidate: error)
             }
         }
 
         return (didUpload, primaryError)
+    }
+
+    private func rejectionKey(for file: URL) -> String {
+        file.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
     private func preferredError(current: Error?, candidate: Error?) -> Error? {
@@ -598,8 +636,40 @@ private actor UploadCoordinator {
     static let shared = UploadCoordinator()
 
     private var tails: [String: Task<Void, Never>] = [:]
+    private var waitingCoalescedPasses: Set<String> = []
+    private var permanentlyRejectedFiles: Set<String> = []
 
+    /// Runs the operation after every operation queued earlier for the key.
     func run<T>(key: String, _ operation: () async throws -> T) async rethrows -> T {
+        try await enqueue(key: key, onStart: {}, operation)
+    }
+
+    /// Like `run`, but returns `nil` without running the operation when another coalesced operation
+    /// for the key is queued and has not started yet. At most one such operation waits behind a running one.
+    func runCoalesced<T>(key: String, _ operation: () async throws -> T) async rethrows -> T? {
+        guard waitingCoalescedPasses.insert(key).inserted else {
+            return nil
+        }
+        return try await enqueue(key: key, onStart: { self.waitingCoalescedPasses.remove(key) }, operation)
+    }
+
+    func isPermanentlyRejected(_ key: String) -> Bool {
+        permanentlyRejectedFiles.contains(key)
+    }
+
+    func setPermanentlyRejected(_ isRejected: Bool, key: String) {
+        if isRejected {
+            permanentlyRejectedFiles.insert(key)
+        } else {
+            permanentlyRejectedFiles.remove(key)
+        }
+    }
+
+    private func enqueue<T>(
+        key: String,
+        onStart: () -> Void,
+        _ operation: () async throws -> T
+    ) async rethrows -> T {
         let previous = tails[key]
         var finish: AsyncStream<Void>.Continuation!
         let stream = AsyncStream<Void> { finish = $0 }
@@ -609,6 +679,7 @@ private actor UploadCoordinator {
         }
         defer { finish.finish() }
         await previous?.value
+        onStart()
         return try await operation()
     }
 

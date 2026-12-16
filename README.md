@@ -248,7 +248,17 @@ UploadConfiguration(
 )
 ```
 
-The generated OpenAPI client sends the API key as the `X-API-Key` header. `uploadIfNecessary()` stages a snapshot of the study data once per `uploadFrequency`, in a timestamped batch under `OpenResearchKit/Studies/<study>/upload/yyyyMMdd_HHmmss/`, stores the time as `lastSnapshotDate`, and uploads only that new batch via `uploadStagedBatch(study:batchDirectory:)`. Calling `uploadRemainingPendingFiles()` (or `uploadStudyFolder(study:)`) sweeps all pending batches, newest first, and throws after trying the remaining files if any file fails. A successful upload removes the local file and updates `lastSuccessfulUploadDate`. That date does not decide when the next snapshot is due, so a late upload of an old batch cannot postpone new data.
+The generated OpenAPI client sends the API key as the `X-API-Key` header.
+
+Snapshots and uploads are separate steps:
+
+- **Snapshots.** `shouldCreateSnapshot()` decides when a snapshot is due: once per `uploadFrequency` while the study is active, and once after the study period ends. `createSnapshot(date:)` copies the study data into a timestamped batch under `OpenResearchKit/Studies/<study>/upload/yyyyMMdd_HHmmss/` and stores the time as `lastSnapshotDate`. Override `createSnapshot(date:)` to add more files to the batch.
+- **Uploads.** Every `uploadIfNecessary()` call first creates a snapshot when one is due and then calls `uploadPendingFiles()`, which retries all pending batches, newest first, whether or not a snapshot was just created. Calls made while an upload pass is running are combined into one follow-up pass. Files the server permanently rejected (HTTP 4xx other than 408 and 429) are skipped by these automatic retries until the next app launch.
+- **Explicit sweeps.** `uploadRemainingPendingFiles()` (or `uploadStudyFolder(study:)`) uploads every pending batch, including rejected files, and throws after trying the remaining files if any file fails.
+
+A successful upload removes the local file and updates `lastSuccessfulUploadDate`. That date does not decide when the next snapshot is due, so a late upload of an old batch cannot postpone new data.
+
+`LongTermStudy.finishParticipation()` creates a final snapshot when none was created after the study ended, then uploads everything pending before it completes the study.
 
 ### Optional live upload integration tests
 

@@ -175,7 +175,8 @@ open class LongTermStudy: Study, LongTerm, HasTerminationSurvey {
 
     /// Uploads the pending study data and then completes the study like `acknowledgeCompletion()`.
     ///
-    /// Stages a final snapshot when none was created after the end of the study period. Throws when the data
+    /// Creates a final snapshot (through `createSnapshot(date:)`) when none was created after the end of the study
+    /// period. Throws when the data
     /// could not be sent, for example without a connection or on transient HTTP errors (such as 408, 429, or 5xx);
     /// the study then stays pending and the call can be repeated. A file the server permanently rejects (other
     /// HTTP 4xx statuses) stays queued and does not prevent completion.
@@ -192,8 +193,9 @@ open class LongTermStudy: Study, LongTerm, HasTerminationSurvey {
         }
 
         // Only the snapshot date counts here: the last successful upload may belong to an older snapshot.
+        // No rows are recorded after the study period, so a snapshot taken after its end is final.
         if (lastSnapshotDate ?? .distantPast) < actualStudyEndDate {
-            try copyMainJSONToUpload()
+            try createSnapshot(date: dateGenerator.generate())
         }
 
         do {
@@ -255,7 +257,7 @@ open class LongTermStudy: Study, LongTerm, HasTerminationSurvey {
     
     // MARK: - Uploading -
     
-    open override func shouldUpload() -> Bool {
+    open override func shouldCreateSnapshot() -> Bool {
         
         guard let lastSnapshotDate = self.lastSnapshotDate ?? self.lastSuccessfulUploadDate else {
             if hasUserGivenConsent {

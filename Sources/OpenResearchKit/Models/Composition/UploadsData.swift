@@ -12,9 +12,11 @@ public protocol UploadsStudyData: GeneralStudy {
     
     var uploadConfiguration: UploadConfiguration { get }
     
+    /// Creates a snapshot when one is due, then uploads all pending data.
     func uploadIfNecessary()
     
-    func shouldUpload() -> Bool
+    /// Whether a new snapshot of the study data is due. Uploading pending data does not depend on it.
+    func shouldCreateSnapshot() -> Bool
     
     func appendNewJSONObjects(newObjects: [[String: JSONConvertible]])
     

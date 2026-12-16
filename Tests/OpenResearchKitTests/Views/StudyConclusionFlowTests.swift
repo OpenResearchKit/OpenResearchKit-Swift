@@ -20,7 +20,8 @@ struct StudyConclusionFlowTests {
     @MainActor
     func contentGivesWayAtStudyEnd() async {
         let recorder = BannerRenderRecorder(marker: "running")
-        let study = makeStudy(duration: 1)
+        // Long enough that the first render lands inside the study period even when other suites load the main thread.
+        let study = makeStudy(duration: 5)
         defer { try? study.reset() }
         study.store.update(Study.Keys.UserConsentDate, value: Date())
         let window = UIWindow(frame: UIScreen.main.bounds)
