@@ -20,9 +20,10 @@ struct StudyConclusionFlowTests {
     @MainActor
     func contentGivesWayAtStudyEnd() async {
         let recorder = BannerRenderRecorder(marker: "running")
-        // The first render has to land inside the study period. With 1 second this failed in 2 of 3 full
-        // suite runs even before the upload changes, because parallel suites keep the main thread busy.
-        let study = makeStudy(duration: 5)
+        // The period only gets short once the content is on screen: a busy main thread in parallel test runs
+        // can delay the first render by seconds, which made a period that is short from the start flaky.
+        let duration: TimeInterval = 3600
+        let study = makeStudy(duration: duration)
         defer { try? study.reset() }
         study.store.update(Study.Keys.UserConsentDate, value: Date())
         let window = UIWindow(frame: UIScreen.main.bounds)
@@ -37,6 +38,10 @@ struct StudyConclusionFlowTests {
 
         await recorder.waitUntilRendered("running")
         #expect(study.pendingConclusionStep == nil)
+
+        // Let the study period end one second from now.
+        study.store.update(Study.Keys.UserConsentDate, value: Date().addingTimeInterval(1 - duration))
+        study.objectWillChange.send()
 
         await recorder.waitUntilRendered("running-removed")
         #expect(study.pendingConclusionStep == .survey)

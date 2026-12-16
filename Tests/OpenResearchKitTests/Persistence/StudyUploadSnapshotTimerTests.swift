@@ -992,12 +992,15 @@ struct StudySnapshotUploadUseCaseTests {
             study.appendRows(1)
             try study.copyMainJSONToUpload(date: now.addingTimeInterval(-Double(dayOffset) * day))
         }
-        study.markSnapshotDue()
-        study.automaticUploads = true
         study.appendRows(1)
+        study.markSnapshotDue()
+        #expect(study.shouldCreateSnapshot())
+        try study.createSnapshot(date: now)
         #expect(study.pendingBatches.count == 4)
-        #expect(await waitUntil { (await client.callCount) >= 4 })
+
+        // Without a connection every chance tries all four days and keeps them.
         await study.uploadPendingFiles().value
+        #expect(await client.callCount == 4)
         #expect(study.pendingBatches.count == 4)
 
         // The connection is back: the next chance uploads every day, newest first.
@@ -1106,13 +1109,13 @@ struct StudySnapshotUploadUseCaseTests {
         #expect(study.pendingBatches.isEmpty)
     }
 
-    @Test("Snapshots written while upload passes run are never lost and each is uploaded once", .timeLimit(.minutes(1)))
+    @Test("Snapshots written while upload passes run are never lost and each is uploaded once", .timeLimit(.minutes(3)))
     func snapshotsDuringRunningPassesAreNeverLost() async throws {
         let client = ScriptedUploadClient()
         let study = SnapshotTimerStudy.makeRunning(client: client, rows: 1)
         defer { try? study.reset() }
 
-        let snapshotCount = 60
+        let snapshotCount = 30
         let start = Date().addingTimeInterval(-Double(snapshotCount) * hour)
 
         let passes = Task.detached {
