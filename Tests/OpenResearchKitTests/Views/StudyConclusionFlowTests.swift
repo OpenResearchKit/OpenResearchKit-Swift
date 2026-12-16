@@ -20,7 +20,8 @@ struct StudyConclusionFlowTests {
     @MainActor
     func contentGivesWayAtStudyEnd() async {
         let recorder = BannerRenderRecorder(marker: "running")
-        // Long enough that the first render lands inside the study period even when other suites load the main thread.
+        // The first render has to land inside the study period. With 1 second this failed in 2 of 3 full
+        // suite runs even before the upload changes, because parallel suites keep the main thread busy.
         let study = makeStudy(duration: 5)
         defer { try? study.reset() }
         study.store.update(Study.Keys.UserConsentDate, value: Date())

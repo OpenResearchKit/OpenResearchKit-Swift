@@ -18,9 +18,12 @@ private actor ScriptedUploadClient: MockAPIClient {
     }
 
     private var script: [Outcome]
-    private let fallback: Outcome
+    private var fallback: Outcome
     private let delay: UInt64
     private(set) var callCount = 0
+
+    /// Runs during every upload call, before it is answered.
+    private var onCall: (@Sendable () -> Void)?
 
     init(_ script: [Outcome] = [], fallback: Outcome = .accept, delay: UInt64 = 0) {
         self.script = script
@@ -28,9 +31,18 @@ private actor ScriptedUploadClient: MockAPIClient {
         self.delay = delay
     }
 
+    func setOnCall(_ onCall: (@Sendable () -> Void)?) {
+        self.onCall = onCall
+    }
+
+    func setFallback(_ fallback: Outcome) {
+        self.fallback = fallback
+    }
+
     func uploadStudyFile(_ input: Operations.UploadStudyFile.Input) async throws -> Operations.UploadStudyFile.Output {
         callCount += 1
         let outcome = script.isEmpty ? fallback : script.removeFirst()
+        onCall?()
 
         if delay > 0 {
             try? await Task.sleep(nanoseconds: delay)
@@ -65,7 +77,15 @@ private final class SnapshotTimerStudy: LongTermStudy {
     /// When set, `createSnapshot(date:)` stages an additional file with this name in the batch.
     var extraSnapshotFileName: String?
 
+    /// Runs before files are handed to the uploader.
+    @MainActor var onWillUpload: (([URL]) -> Void)?
+
+    /// Mirrors a study whose upload directories must stay in place, like the Stanford study.
+    var keepsEmptyUploadDirectories = false
+
     override var requiresCompletionAcknowledgement: Bool { true }
+
+    override var removesEmptyUploadDirectories: Bool { !keepsEmptyUploadDirectories }
 
     override func createSnapshot(date: Date) throws {
         try super.createSnapshot(date: date)
@@ -85,6 +105,7 @@ private final class SnapshotTimerStudy: LongTermStudy {
 
     @MainActor
     override func willUploadStudyFiles(_ files: [URL]) {
+        onWillUpload?(files)
         for file in files {
             let rows = (try? JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [[String: Any]])?.count ?? -1
             uploadAttempts.append((file.deletingLastPathComponent().lastPathComponent, rows))
@@ -154,6 +175,12 @@ private final class SnapshotTimerStudy: LongTermStudy {
         appendNewJSONObjects(newObjects: (0..<count).map { ["event": "row-\($0)"] })
     }
 
+    /// The visible files of an upload batch directory.
+    func files(in batch: URL) -> [URL] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: batch.path)) ?? []
+        return names.filter { !$0.hasPrefix(".") }.sorted().map { batch.appendingPathComponent($0) }
+    }
+
     var pendingBatches: [String] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: studyDirectory(type: .upload).path)) ?? []
         return names.filter { !$0.hasPrefix(".") }.sorted()
@@ -163,8 +190,15 @@ private final class SnapshotTimerStudy: LongTermStudy {
 private let hour: TimeInterval = 3600
 private let day: TimeInterval = 24 * hour
 
+private func awaitAll(_ tasks: [Task<Void, Never>]) async {
+    for task in tasks {
+        await task.value
+    }
+}
+
+/// Waits until `condition` holds. The timeout only matters on failure, so it is generous for loaded test runs.
 private func waitUntil(_ condition: @escaping () async -> Bool) async -> Bool {
-    let deadline = Date().addingTimeInterval(5)
+    let deadline = Date().addingTimeInterval(15)
 
     while Date() < deadline {
         if await condition() { return true }
@@ -237,11 +271,8 @@ struct StudyUploadSnapshotTimerTests {
         try await study.uploadRemainingPendingFiles()
         #expect(await client.callCount == 1)
 
-        study.automaticUploads = true
-        for _ in 0..<5 {
-            study.uploadIfNecessary()
-        }
-        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(!study.shouldCreateSnapshot())
+        await awaitAll((0..<5).map { _ in study.uploadPendingFiles() })
 
         #expect(await client.callCount == 1)
         #expect(await study.didFinishAllPendingUploadsCallCount == 1)
@@ -254,15 +285,12 @@ struct StudyUploadSnapshotTimerTests {
         defer { try? study.reset() }
 
         try study.copyMainJSONToUpload()
-        study.automaticUploads = true
 
-        for _ in 0..<20 {
-            study.uploadIfNecessary()
-        }
-        try await Task.sleep(nanoseconds: 600_000_000)
+        await awaitAll((0..<20).map { _ in study.uploadPendingFiles() })
 
         // One running pass plus at most one follow-up pass, each trying the single pending file once.
-        #expect(await client.callCount <= 2)
+        let calls = await client.callCount
+        #expect((1...2).contains(calls))
         #expect(study.pendingBatches.count == 1)
     }
 
@@ -296,8 +324,7 @@ struct StudyUploadSnapshotTimerTests {
         #expect(study.pendingBatches.count == 1)
 
         for _ in 0..<3 {
-            study.uploadIfNecessary()
-            try await Task.sleep(nanoseconds: 30_000_000)
+            await study.uploadPendingFiles().value
         }
         #expect(await client.callCount == 1)
 
@@ -846,4 +873,329 @@ struct StudyFrameworkIntegrationTests {
         #expect(await client.callCount == 1)
     }
 
+}
+
+/// Use cases of the split between snapshots, which are created only when due, and uploads, which retry every
+/// pending batch whenever the app has a chance.
+@Suite("Snapshot and upload use cases")
+struct StudySnapshotUploadUseCaseTests {
+
+    // MARK: - When snapshots are created
+
+    @Test("Without consent no snapshot is created and nothing is sent")
+    func noSnapshotWithoutConsent() async throws {
+        let client = ScriptedUploadClient()
+        let study = SnapshotTimerStudy.make(client: client)
+        defer { try? study.reset() }
+
+        study.automaticUploads = true
+        study.uploadIfNecessary()
+        await study.uploadPendingFiles().value
+
+        #expect(!study.shouldCreateSnapshot())
+        #expect(study.pendingBatches.isEmpty)
+        #expect(study.lastSnapshotDate == nil)
+        #expect(await client.callCount == 0)
+    }
+
+    @Test("The first event creates one snapshot, further events on the same day create none")
+    func oneSnapshotPerDay() async throws {
+        let client = ScriptedUploadClient(fallback: .noConnection)
+        let study = SnapshotTimerStudy.make(client: client)
+        defer { try? study.reset() }
+        study.setConsent(Date().addingTimeInterval(-2 * day))
+        study.automaticUploads = true
+
+        study.appendRows(1)
+        #expect(study.pendingBatches.count == 1)
+
+        for _ in 0..<10 {
+            study.appendRows(1)
+        }
+        #expect(study.pendingBatches.count == 1)
+        #expect(!study.shouldCreateSnapshot())
+
+        // The next day the following event creates the next snapshot.
+        study.markSnapshotDue()
+        study.appendRows(1)
+        #expect(study.pendingBatches.count == 2)
+        #expect(!study.shouldCreateSnapshot())
+    }
+
+    @Test("After the study end exactly one final snapshot is created, and none after completion")
+    func exactlyOneFinalSnapshotAfterEnd() async throws {
+        let client = ScriptedUploadClient()
+        let study = SnapshotTimerStudy.makeRunning(client: client, rows: 2)
+        defer { try? study.reset() }
+
+        try study.copyMainJSONToUpload(date: Date().addingTimeInterval(-30 * hour))
+        try await study.uploadRemainingPendingFiles()
+        _ = study.endStudyPeriod()
+
+        study.automaticUploads = true
+        #expect(study.shouldCreateSnapshot())
+        study.uploadIfNecessary()
+        #expect(await waitUntil {
+            let calls = await client.callCount
+            return study.pendingBatches.isEmpty && calls == 2
+        })
+
+        for _ in 0..<5 {
+            study.uploadIfNecessary()
+        }
+        #expect(!study.shouldCreateSnapshot())
+        #expect(study.pendingBatches.isEmpty)
+
+        #expect(try await study.finishParticipation())
+        study.uploadIfNecessary()
+        #expect(!study.shouldCreateSnapshot())
+        #expect(study.pendingBatches.isEmpty)
+        #expect(await client.callCount == 2)
+    }
+
+    @Test("Early termination records the termination and stages exactly one final snapshot")
+    func earlyTerminationStagesOneFinalSnapshot() async throws {
+        let client = ScriptedUploadClient(fallback: .noConnection)
+        let study = SnapshotTimerStudy.makeRunning(client: client, rows: 2)
+        defer { try? study.reset() }
+
+        try study.copyMainJSONToUpload(date: Date().addingTimeInterval(-hour))
+        study.automaticUploads = true
+        #expect(!study.shouldCreateSnapshot())
+
+        study.terminateParticipationImmediately()
+        #expect(study.pendingBatches.count == 2)
+        #expect(!study.shouldCreateSnapshot())
+
+        // Rows after the termination are not recorded, so no further snapshot is needed.
+        study.appendRows(3)
+        study.uploadIfNecessary()
+        #expect(study.pendingBatches.count == 2)
+
+        let newestBatch = try #require(study.pendingBatches.last)
+        let file = try #require(study.files(in: study.studyDirectory(type: .upload).appendingPathComponent(newestBatch)).first)
+        let rows = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [[String: Any]])
+        #expect(rows.count == 3)
+        #expect(rows.last?["terminationReason"] as? String == "terminatedByUser")
+    }
+
+    // MARK: - Uploading pending data
+
+    @Test("Several offline days are uploaded newest to oldest once a connection is back")
+    func offlineBacklogUploadsNewestFirst() async throws {
+        let client = ScriptedUploadClient(fallback: .noConnection)
+        let study = SnapshotTimerStudy.makeRunning(client: client, rows: 0)
+        defer { try? study.reset() }
+
+        let now = Date()
+        for dayOffset in stride(from: 3, through: 1, by: -1) {
+            study.appendRows(1)
+            try study.copyMainJSONToUpload(date: now.addingTimeInterval(-Double(dayOffset) * day))
+        }
+        study.markSnapshotDue()
+        study.automaticUploads = true
+        study.appendRows(1)
+        #expect(study.pendingBatches.count == 4)
+        #expect(await waitUntil { (await client.callCount) >= 4 })
+        await study.uploadPendingFiles().value
+        #expect(study.pendingBatches.count == 4)
+
+        // The connection is back: the next chance uploads every day, newest first.
+        await client.setFallback(.accept)
+        let offlineAttempts = await study.uploadAttempts.count
+        await study.uploadPendingFiles().value
+
+        #expect(study.pendingBatches.isEmpty)
+        let attempts = await Array(study.uploadAttempts.dropFirst(offlineAttempts))
+        #expect(attempts.map(\.rows) == [4, 3, 2, 1])
+        #expect(attempts.map(\.batch) == attempts.map(\.batch).sorted(by: >))
+    }
+
+    @Test("After an update, pending batches are uploaded and the snapshot timer follows the old upload date")
+    func upgradeWithPendingBatchesAndOnlyUploadDate() async throws {
+        let client = ScriptedUploadClient()
+        let study = SnapshotTimerStudy.makeRunning(client: client, rows: 2)
+        defer { try? study.reset() }
+
+        try study.copyMainJSONToUpload(date: Date().addingTimeInterval(-3 * hour))
+        study.store.update(Study.Keys.LastSnapshotDate, value: nil)
+        study.markUploadSuccessful(newDate: Date().addingTimeInterval(-3 * hour))
+        #expect(study.lastSnapshotDate == nil)
+        #expect(!study.shouldCreateSnapshot())
+
+        study.automaticUploads = true
+        study.uploadIfNecessary()
+        #expect(await waitUntil { study.pendingBatches.isEmpty })
+        #expect(await client.callCount == 1)
+
+        study.markUploadSuccessful(newDate: Date().addingTimeInterval(-25 * hour))
+        #expect(study.shouldCreateSnapshot())
+    }
+
+    @Test("A batch that cannot be uploaded does not keep the other batches from being uploaded")
+    func invalidItemsDoNotBlockValidBatches() async throws {
+        let client = ScriptedUploadClient()
+        let study = SnapshotTimerStudy.makeRunning(client: client, rows: 1)
+        defer { try? study.reset() }
+
+        let uploadDirectory = study.studyDirectory(type: .upload)
+        let now = Date()
+
+        // A batch with two files of the same name in different folders cannot be uploaded.
+        let brokenBatch = try study.copyMainJSONToUpload(date: now.addingTimeInterval(-hour))
+        let mainFileName = try #require(study.files(in: brokenBatch).first).lastPathComponent
+        let nested = brokenBatch.appendingPathComponent("nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try Data("[]".utf8).write(to: nested.appendingPathComponent(mainFileName))
+
+        // A folder that is not a batch and a file outside of any batch.
+        try FileManager.default.createDirectory(
+            at: uploadDirectory.appendingPathComponent("not-a-batch", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try Data("{}".utf8).write(to: uploadDirectory.appendingPathComponent("stray.json"))
+
+        try study.copyMainJSONToUpload(date: now)
+        try study.copyMainJSONToUpload(date: now.addingTimeInterval(-2 * hour))
+
+        await #expect(throws: StudyFileError.self) {
+            try await study.uploadRemainingPendingFiles()
+        }
+
+        #expect(await client.callCount == 2)
+        #expect(study.pendingBatches.contains(brokenBatch.lastPathComponent))
+        #expect(!study.pendingBatches.contains(StudyFileManager.uploadTimestampString(from: now)))
+    }
+
+    @Test("A file another process uploaded and deleted meanwhile counts as done")
+    func fileDeletedDuringUploadIsNotAnError() async throws {
+        let client = ScriptedUploadClient()
+        let study = SnapshotTimerStudy.makeRunning(client: client, rows: 1)
+        defer { try? study.reset() }
+
+        let batch = try study.copyMainJSONToUpload()
+        let file = try #require(study.files(in: batch).first)
+        await client.setOnCall { try? FileManager.default.removeItem(at: file) }
+
+        try await study.uploadRemainingPendingFiles()
+
+        #expect(await client.callCount == 1)
+        #expect(study.pendingBatches.isEmpty)
+        #expect(await study.didFinishAllPendingUploadsCallCount == 1)
+    }
+
+    @Test("A file removed before its turn in the pass is skipped without an error")
+    func fileDeletedBeforeUploadIsSkipped() async throws {
+        let client = ScriptedUploadClient()
+        let study = SnapshotTimerStudy.makeRunning(client: client, rows: 1)
+        defer { try? study.reset() }
+
+        study.extraSnapshotFileName = "extra.json"
+        try study.createSnapshot(date: Date())
+        await MainActor.run {
+            study.onWillUpload = { files in
+                for file in files where file.lastPathComponent == "extra.json" {
+                    try? FileManager.default.removeItem(at: file)
+                }
+            }
+        }
+
+        try await study.uploadRemainingPendingFiles()
+
+        #expect(await client.callCount == 1)
+        #expect(study.pendingBatches.isEmpty)
+    }
+
+    @Test("Snapshots written while upload passes run are never lost and each is uploaded once", .timeLimit(.minutes(1)))
+    func snapshotsDuringRunningPassesAreNeverLost() async throws {
+        let client = ScriptedUploadClient()
+        let study = SnapshotTimerStudy.makeRunning(client: client, rows: 1)
+        defer { try? study.reset() }
+
+        let snapshotCount = 60
+        let start = Date().addingTimeInterval(-Double(snapshotCount) * hour)
+
+        let passes = Task.detached {
+            var tasks: [Task<Void, Never>] = []
+            for _ in 0..<(snapshotCount * 2) {
+                tasks.append(study.uploadPendingFiles())
+                await Task.yield()
+            }
+            await awaitAll(tasks)
+        }
+
+        var failures = 0
+        for index in 0..<snapshotCount {
+            do {
+                try study.copyMainJSONToUpload(date: start.addingTimeInterval(Double(index) * hour))
+            } catch {
+                failures += 1
+            }
+            if index % 5 == 0 {
+                await Task.yield()
+            }
+        }
+
+        await passes.value
+        try await study.uploadRemainingPendingFiles()
+
+        #expect(failures == 0)
+        #expect(study.pendingBatches.isEmpty)
+        let batches = await study.uploadAttempts.map(\.batch)
+        #expect(batches.count == snapshotCount)
+        #expect(Set(batches).count == snapshotCount)
+    }
+
+    @Test("The registry snapshots the active study and uploads pending data of every study")
+    func registryUploadsPendingDataOfAllStudies() async throws {
+        let activeClient = ScriptedUploadClient()
+        let active = SnapshotTimerStudy.makeRunning(client: activeClient, rows: 2)
+        defer { try? active.reset() }
+
+        // A former study whose final snapshot failed to upload at termination.
+        let formerClient = ScriptedUploadClient([.noConnection], fallback: .accept)
+        let former = SnapshotTimerStudy.makeRunning(client: formerClient, rows: 1)
+        defer { try? former.reset() }
+        former.automaticUploads = true
+        former.terminateParticipationImmediately()
+        #expect(await waitUntil { await formerClient.callCount == 1 })
+        #expect(former.pendingBatches.count == 1)
+        #expect(!former.isActive)
+
+        let registry = StudyRegistry(studies: [former, active])
+        #expect(registry.currentActiveStudy === active)
+
+        active.automaticUploads = true
+        registry.uploadPendingData()
+
+        #expect(await waitUntil { active.pendingBatches.isEmpty && former.pendingBatches.isEmpty })
+        #expect(await activeClient.callCount == 1)
+        #expect(await formerClient.callCount == 2)
+        #expect(active.lastSnapshotDate != nil)
+        #expect(!former.shouldCreateSnapshot())
+    }
+
+    @Test("A study can keep its emptied upload directories")
+    func studyCanKeepEmptyUploadDirectories() async throws {
+        let client = ScriptedUploadClient()
+        let study = SnapshotTimerStudy.makeRunning(client: client, rows: 1)
+        defer { try? study.reset() }
+        study.keepsEmptyUploadDirectories = true
+
+        let firstBatch = try study.copyMainJSONToUpload(date: Date().addingTimeInterval(-hour))
+        await study.uploadPendingFiles().value
+        #expect(FileManager.default.fileExists(atPath: firstBatch.path))
+
+        let secondBatch = try study.copyMainJSONToUpload(date: Date())
+        try await study.uploadRemainingPendingFiles()
+        #expect(FileManager.default.fileExists(atPath: secondBatch.path))
+        #expect(await client.callCount == 2)
+        #expect(study.studyFileManager.isUploadFolderEmpty(study: study))
+
+        // Directories are removed by default.
+        study.keepsEmptyUploadDirectories = false
+        try study.copyMainJSONToUpload(date: Date().addingTimeInterval(hour))
+        await study.uploadPendingFiles().value
+        #expect(study.pendingBatches.isEmpty)
+    }
 }

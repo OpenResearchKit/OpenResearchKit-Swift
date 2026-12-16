@@ -656,13 +656,17 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
     /// into a single follow-up pass, so new batches are picked up without sending a request per call.
     /// Files the server permanently rejected are not retried by this method until the next app launch;
     /// `uploadRemainingPendingFiles()` still retries them.
-    public func uploadPendingFiles() {
+    /// - Returns: The background task, which finishes once its upload pass ran or was combined into another.
+    @discardableResult
+    public func uploadPendingFiles() -> Task<Void, Never> {
 
-        guard !studyFileManager.isUploadFolderEmpty(study: self) else {
-            return
-        }
+        // Checking the upload folder touches the file system, so it is kept off the calling thread.
+        // Default priority: a low priority can delay the upload of a new snapshot by seconds when the device is busy.
+        return Task.detached {
+            guard !self.studyFileManager.isUploadFolderEmpty(study: self) else {
+                return
+            }
 
-        Task {
             do {
                 try await self.studyFileManager.uploadPendingStudyFolder(study: self)
             } catch {
@@ -670,6 +674,13 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
             }
         }
 
+    }
+
+    /// Whether upload passes remove batch directories once all their files are uploaded.
+    ///
+    /// Override this to return `false` when another component expects its upload directory to stay in place.
+    open var removesEmptyUploadDirectories: Bool {
+        true
     }
 
     /// When a file of this study was last uploaded successfully.
@@ -701,10 +712,7 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
     public func copyMainJSONToUpload(date: Date? = nil) throws -> URL {
 
         let date = date ?? dateGenerator.generate()
-        let destinationDirectory = try studyFileManager
-            .uploadBatchDirectory(study: self, date: date)
-
-        try copyMainJSON(to: destinationDirectory)
+        let destinationDirectory = try writeMainJSONSnapshot(date: date)
 
         store.updateValue(Study.Keys.LastSnapshotDate, type: Date.self) { current in
             if let current, date <= current {
@@ -715,6 +723,24 @@ open class Study: ObservableObject, GeneralStudy, HasIntroductorySurvey, HasNoti
 
         return destinationDirectory
         
+    }
+
+    /// Writes the main study file into the batch directory for `date`.
+    ///
+    /// An upload pass running at the same time removes batch directories that are empty, which can remove
+    /// the new directory before the file is written into it. The directory is then created again.
+    private func writeMainJSONSnapshot(date: Date) throws -> URL {
+        var attempt = 0
+        while true {
+            attempt += 1
+            let destinationDirectory = try studyFileManager.uploadBatchDirectory(study: self, date: date)
+            do {
+                try copyMainJSON(to: destinationDirectory)
+                return destinationDirectory
+            } catch where attempt < 3 && !FileManager.default.fileExists(atPath: destinationDirectory.path) {
+                Logger.research.info("Upload batch directory was removed while writing a snapshot; creating it again.")
+            }
+        }
     }
 
     internal func copyMainJSONToWorkingDirectory() throws {

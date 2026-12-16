@@ -70,6 +70,19 @@ public class StudyRegistry: ObservableObject {
         self.studies.append(contentsOf: studies)
     }
 
+    /// Gives every registered study a chance to upload, for example when the app comes to the foreground.
+    ///
+    /// The active study creates a snapshot first when one is due. Every study then uploads its pending
+    /// batches, newest first, so data of studies that are no longer active is still delivered.
+    public func uploadPendingData() {
+        let activeStudy = currentActiveStudy
+        activeStudy?.uploadIfNecessary()
+
+        for study in studies where study !== activeStudy {
+            study.uploadPendingFiles()
+        }
+    }
+
     @MainActor
     public func refreshRecommendations() async {
         guard !recommendationState.isLoading else { return }

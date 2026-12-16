@@ -224,7 +224,10 @@ public class StudyFileManager {
             fileName: file.lastPathComponent
         )
 
-        // Delete the file after successful upload.
+        // Delete the file after successful upload. Another process may have uploaded and deleted it meanwhile.
+        guard fileManager.fileExists(atPath: file.path) else {
+            return
+        }
         try self.deleteFile(study: study, url: file)
     }
 
@@ -233,8 +236,14 @@ public class StudyFileManager {
     /// Uploads all pending batch directories of the study, newest batch first.
     ///
     /// Sweeps all pending batches before throwing if any file could not be uploaded.
-    public func uploadStudyFolder(study: Study, deleteEmptyDirectories: Bool = true) async throws {
-        try await uploadPass(study: study, deleteEmptyDirectories: deleteEmptyDirectories, isAutomatic: false)
+    /// - Parameter deleteEmptyDirectories: Whether emptied batch directories are removed.
+    ///   Defaults to the study's `removesEmptyUploadDirectories`.
+    public func uploadStudyFolder(study: Study, deleteEmptyDirectories: Bool? = nil) async throws {
+        try await uploadPass(
+            study: study,
+            deleteEmptyDirectories: deleteEmptyDirectories ?? study.removesEmptyUploadDirectories,
+            isAutomatic: false
+        )
     }
 
     /// Uploads all pending batch directories of the study, newest batch first, for automatic retries.
@@ -244,8 +253,12 @@ public class StudyFileManager {
     /// server permanently rejected earlier in this process are skipped.
     /// - Returns: `false` if the call was combined into an automatic pass that was already waiting.
     @discardableResult
-    public func uploadPendingStudyFolder(study: Study, deleteEmptyDirectories: Bool = true) async throws -> Bool {
-        try await uploadPass(study: study, deleteEmptyDirectories: deleteEmptyDirectories, isAutomatic: true)
+    public func uploadPendingStudyFolder(study: Study, deleteEmptyDirectories: Bool? = nil) async throws -> Bool {
+        try await uploadPass(
+            study: study,
+            deleteEmptyDirectories: deleteEmptyDirectories ?? study.removesEmptyUploadDirectories,
+            isAutomatic: true
+        )
     }
 
     /// Uploads a batch directory to the configured backend.
@@ -277,25 +290,34 @@ public class StudyFileManager {
     ) async throws -> Bool {
         let key = uploadQueueKey(for: study)
         let operation = { [self] () async throws -> (didUpload: Bool, didEmpty: Bool, error: Error?) in
-            let batchDirectories = try uploadBatchDirectories(in: study.studyDirectory(type: .upload))
+            let (batchDirectories, layoutErrors) = try uploadBatchDirectories(in: study.studyDirectory(type: .upload))
+            for error in layoutErrors {
+                Logger.research.error("Skipped invalid upload item of study '\(study.studyIdentifier)': \(String(describing: error)).")
+            }
             guard !batchDirectories.isEmpty else {
-                return (false, false, nil)
+                return (false, false, layoutErrors.first)
             }
 
             var didUpload = false
-            var primaryError: Error?
+            var primaryError: Error? = layoutErrors.first
 
+            // A batch that cannot be uploaded never keeps the other batches from being uploaded.
             for batchDirectory in batchDirectories {
-                let result = try await uploadBatchFiles(
-                    study: study,
-                    batchDirectory: batchDirectory,
-                    skipsRejectedFiles: isAutomatic
-                )
-                didUpload = didUpload || result.didUpload
-                primaryError = preferredError(current: primaryError, candidate: result.error)
+                do {
+                    let result = try await uploadBatchFiles(
+                        study: study,
+                        batchDirectory: batchDirectory,
+                        skipsRejectedFiles: isAutomatic
+                    )
+                    didUpload = didUpload || result.didUpload
+                    primaryError = preferredError(current: primaryError, candidate: result.error)
+                } catch {
+                    Logger.research.error("Skipped upload batch '\(batchDirectory.lastPathComponent, privacy: .public)' of study '\(study.studyIdentifier)': \(String(describing: error)).")
+                    primaryError = preferredError(current: primaryError, candidate: error)
+                }
 
                 if deleteEmptyDirectories {
-                    try removeEmptyDirectories(under: batchDirectory)
+                    removeEmptyDirectories(under: batchDirectory)
                 }
             }
 
@@ -358,6 +380,11 @@ public class StudyFileManager {
         }
 
         for source in files {
+            // Another process may have uploaded and deleted the file since it was listed.
+            guard fileManager.fileExists(atPath: source.path) else {
+                continue
+            }
+
             do {
                 Logger.research.info("Uploading file '\(source.absoluteString)' of study '\(study.studyIdentifier)' from batch '\(timestamp, privacy: .public)'...")
 
@@ -512,7 +539,10 @@ public class StudyFileManager {
         return timestamp
     }
 
-    private func uploadBatchDirectories(in uploadDirectory: URL) throws -> [URL] {
+    /// Lists the batch directories newest first, together with errors for items that are not valid batches.
+    ///
+    /// Invalid items are reported instead of thrown so they never keep the valid batches from being uploaded.
+    private func uploadBatchDirectories(in uploadDirectory: URL) throws -> (directories: [URL], errors: [Error]) {
         let items = try fileManager.contentsOfDirectory(
             at: uploadDirectory,
             includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isHiddenKey],
@@ -520,16 +550,21 @@ public class StudyFileManager {
         )
 
         var directories: [URL] = []
+        var errors: [Error] = []
 
         for item in items {
-            let values = try item.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isHiddenKey])
+            // The item may have been removed by a concurrent pass since the directory was listed.
+            guard let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isHiddenKey]) else {
+                continue
+            }
 
             if values.isHidden == true {
                 continue
             }
 
             if values.isRegularFile == true {
-                throw StudyFileError.flatUploadFileFound(item)
+                errors.append(StudyFileError.flatUploadFileFound(item))
+                continue
             }
 
             guard values.isDirectory == true else {
@@ -537,13 +572,14 @@ public class StudyFileManager {
             }
 
             guard isCanonicalUploadTimestamp(item.lastPathComponent) else {
-                throw StudyFileError.invalidUploadBatchDirectory(item)
+                errors.append(StudyFileError.invalidUploadBatchDirectory(item))
+                continue
             }
 
             directories.append(item)
         }
 
-        return directories.sorted { $0.lastPathComponent > $1.lastPathComponent }
+        return (directories.sorted { $0.lastPathComponent > $1.lastPathComponent }, errors)
     }
 
     private func uploadableFiles(in directory: URL) throws -> [URL] {
@@ -595,7 +631,11 @@ public class StudyFileManager {
         return timestamp.range(of: pattern, options: .regularExpression) != nil
     }
 
-    private func removeEmptyDirectories(under directory: URL) throws {
+    /// Removes empty directories under and including `directory`.
+    ///
+    /// Uses `rmdir`, which never removes a directory that is not empty, so a snapshot written into a batch
+    /// directory while it is being cleaned up is never deleted.
+    private func removeEmptyDirectories(under directory: URL) {
         guard fileManager.fileExists(atPath: directory.path) else {
             return
         }
@@ -614,18 +654,24 @@ public class StudyFileManager {
             .sorted { $0.path.count > $1.path.count }
 
         for childDirectory in directories {
-            if try isDirectoryEmpty(childDirectory) {
-                try fileManager.removeItem(at: childDirectory)
-            }
+            removeDirectoryIfEmpty(childDirectory)
         }
 
-        if try isDirectoryEmpty(directory) {
-            try fileManager.removeItem(at: directory)
-        }
+        removeDirectoryIfEmpty(directory)
     }
 
-    private func isDirectoryEmpty(_ directory: URL) throws -> Bool {
-        try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: []).isEmpty
+    private func removeDirectoryIfEmpty(_ directory: URL) {
+        let result = directory.withUnsafeFileSystemRepresentation { path in
+            path.map { rmdir($0) } ?? -1
+        }
+        guard result != 0 else {
+            return
+        }
+        let error = errno
+        // Not empty or already gone: both are expected while snapshots are written concurrently.
+        if error != ENOTEMPTY && error != EEXIST && error != ENOENT {
+            Logger.research.error("Failed to remove empty upload directory '\(directory.lastPathComponent, privacy: .public)': \(String(cString: strerror(error)), privacy: .public)")
+        }
     }
 
 }
